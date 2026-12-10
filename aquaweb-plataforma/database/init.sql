@@ -55,15 +55,15 @@ CREATE TABLE IF NOT EXISTS umbrales_parametros (
     )
 );
 
--- 4. Series de tiempo de telemetría (5 variables acuícolas)
+-- 4. Series de tiempo de telemetría (variables activas: pH y Temperatura; legado en 0.0)
 CREATE TABLE IF NOT EXISTS lecturas_telemetria (
     id                    BIGSERIAL PRIMARY KEY,
     dispositivo_id        INTEGER NOT NULL REFERENCES dispositivos(id) ON DELETE CASCADE,
     ph                    NUMERIC(5, 2) NOT NULL CHECK (ph >= 0.0 AND ph <= 14.0),
     temperatura_c         NUMERIC(5, 2) NOT NULL CHECK (temperatura_c >= -5.0 AND temperatura_c <= 60.0),
-    tds_ppm               NUMERIC(10, 2) NOT NULL CHECK (tds_ppm >= 0.0 AND tds_ppm <= 50000.0),
-    ec_ppm                NUMERIC(10, 2) NOT NULL CHECK (ec_ppm >= 0.0 AND ec_ppm <= 80000.0),
-    salinidad_ppm         NUMERIC(10, 2) NOT NULL CHECK (salinidad_ppm >= 0.0 AND salinidad_ppm <= 50000.0),
+    tds_ppm               NUMERIC(10, 2) NOT NULL DEFAULT 0.0 CHECK (tds_ppm >= 0.0 AND tds_ppm <= 50000.0),
+    ec_ppm                NUMERIC(10, 2) NOT NULL DEFAULT 0.0 CHECK (ec_ppm >= 0.0 AND ec_ppm <= 80000.0),
+    salinidad_ppm         NUMERIC(10, 2) NOT NULL DEFAULT 0.0 CHECK (salinidad_ppm >= 0.0 AND salinidad_ppm <= 50000.0),
     actuador_estado       BOOLEAN NOT NULL,
     modo_operacion        VARCHAR(10) NOT NULL CHECK (modo_operacion IN ('AUTO', 'MANUAL')),
     calidad_dato          VARCHAR(15) NOT NULL DEFAULT 'VALIDA'
@@ -97,6 +97,9 @@ CREATE TABLE IF NOT EXISTS alertas (
 
 CREATE INDEX IF NOT EXISTS idx_alertas_dispositivo_estado
     ON alertas (dispositivo_id, estado, creada_en DESC);
+
+CREATE INDEX IF NOT EXISTS idx_alertas_lectura
+    ON alertas (lectura_id);
 
 -- 6. Historial de transiciones de estado de conectividad (solo cambios de estado)
 CREATE TABLE IF NOT EXISTS eventos_comunicacion (
@@ -140,5 +143,20 @@ CREATE TABLE IF NOT EXISTS mensajes_rechazados (
 
 CREATE INDEX IF NOT EXISTS idx_rechazados_fecha
     ON mensajes_rechazados (recibido_en DESC);
+
+-- Seguridad Supabase (Data API / PostgREST):
+-- Habilita Row Level Security (RLS) en las 8 tablas expuestas en el esquema public.
+-- El backend FastAPI se conecta vía Session Pooler como rol privilegiado (postgres),
+-- mientras que los roles públicos (anon/authenticated) quedan denegados por defecto.
+-- Para la futura aplicación móvil con Supabase Auth, añadir políticas SELECT:
+--   CREATE POLICY "lectura_autenticada" ON public.<tabla> FOR SELECT TO authenticated USING (true);
+ALTER TABLE public.estanques ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.dispositivos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.umbrales_parametros ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.lecturas_telemetria ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.alertas ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.eventos_comunicacion ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.ordenes_control ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.mensajes_rechazados ENABLE ROW LEVEL SECURITY;
 
 COMMIT;

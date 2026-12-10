@@ -1,22 +1,42 @@
-import { useEffect, useState } from "react";
-import { Lock, Power, Save, SlidersHorizontal } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { FlaskConical, Lock, Power, RotateCcw, Save, SlidersHorizontal } from "lucide-react";
 import {
   fetchCommands,
   fetchThresholds,
+  runLaboratoryScenarioApi,
   sendControlCommandApi,
   updateThresholdApi,
 } from "../lib/api";
 import { PARAM_META } from "../lib/demoData";
-import type { ControlCommand, OverviewResponse, ParameterKey, ServerConfig, Threshold } from "../types";
+import type {
+  ControlCommand,
+  LaboratoryScenario,
+  OverviewResponse,
+  ParameterKey,
+  ServerConfig,
+  Threshold,
+} from "../types";
 
 interface Props {
   config: ServerConfig;
   overview: OverviewResponse | null;
   onRefresh: () => void;
   onDemoFallback: (used: boolean) => void;
+  liveTick?: number;
 }
 
-export function ControlPage({ config, overview, onRefresh, onDemoFallback }: Props) {
+const LAB_SCENARIOS: Array<{ id: LaboratoryScenario; label: string; desc: string; tone: string }> = [
+  { id: "acidez_critica", label: "Acidez Crítica (pH 5.15)", desc: "Alerta crítica + bomba ON", tone: "border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100" },
+  { id: "alcalinidad_alta", label: "Alcalinidad Alta (pH 10.45)", desc: "Riesgo NH3 tóxico", tone: "border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100" },
+  { id: "estres_termico", label: "Estrés Térmico (33.8 °C)", desc: "Supera 30.0 °C óptimo", tone: "border-orange-200 bg-orange-50 text-orange-800 hover:bg-orange-100" },
+  { id: "frio_extremo", label: "Frío Extremo (16.5 °C)", desc: "Hipometabolismo L. vannamei", tone: "border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100" },
+  { id: "sonda_congelada", label: "Sonda Congelada", desc: "5 lecturas idénticas -> SOSPECHOSA", tone: "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100" },
+  { id: "salto_abrupto", label: "Salto Abrupto ΔpH", desc: "Salto > 2.5 pH en 5 s -> SOSPECHOSA", tone: "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100" },
+  { id: "trama_corrupta", label: "Trama Corrupta / NaN", desc: "Audita en mensajes_rechazados", tone: "border-slate-300 bg-slate-100 text-slate-800 hover:bg-slate-200" },
+  { id: "silencio_sin_datos", label: "Silencio (SIN_DATOS)", desc: "Transición a SIN_DATOS", tone: "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100" },
+];
+
+export function ControlPage({ config, overview, onRefresh, onDemoFallback, liveTick = 0 }: Props) {
   const [thresholds, setThresholds] = useState<Threshold[]>([]);
   const [edits, setEdits] = useState<Record<string, { min: string; max: string }>>({});
   const [commands, setCommands] = useState<ControlCommand[]>([]);
@@ -27,7 +47,7 @@ export function ControlPage({ config, overview, onRefresh, onDemoFallback }: Pro
     run: () => Promise<void>;
   } | null>(null);
 
-  const load = () => {
+  const load = useCallback(() => {
     Promise.all([fetchThresholds(config), fetchCommands(config)]).then(([tRes, cRes]) => {
       setThresholds(tRes.data);
       const map: Record<string, { min: string; max: string }> = {};
@@ -38,11 +58,11 @@ export function ControlPage({ config, overview, onRefresh, onDemoFallback }: Pro
       setCommands(cRes.data);
       onDemoFallback(tRes.usedDemo || cRes.usedDemo);
     });
-  };
+  }, [config, onDemoFallback]);
 
   useEffect(() => {
     load();
-  }, [config]);
+  }, [load, liveTick]);
 
   const askAndRun = (title: string, detail: string, run: () => Promise<void>) => {
     setConfirmAction({ title, detail, run });
@@ -59,6 +79,18 @@ export function ControlPage({ config, overview, onRefresh, onDemoFallback }: Pro
       onRefresh();
     } catch (err) {
       setFeedback({ type: "err", text: err instanceof Error ? err.message : "Error ejecutando orden." });
+    }
+  };
+
+  const runScenario = async (escenario: LaboratoryScenario) => {
+    setFeedback(null);
+    try {
+      const res = await runLaboratoryScenarioApi(config, escenario);
+      setFeedback({ type: "ok", text: res.detalle });
+      load();
+      onRefresh();
+    } catch (err) {
+      setFeedback({ type: "err", text: err instanceof Error ? err.message : "Error ejecutando escenario." });
     }
   };
 
@@ -79,7 +111,7 @@ export function ControlPage({ config, overview, onRefresh, onDemoFallback }: Pro
         </div>
       )}
 
-      {/* Control de Modo y Actuador */}
+      {/* Control de Modo y Actuador + Umbrales */}
       <div className="grid gap-6 lg:grid-cols-2">
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="flex items-center justify-between">
@@ -134,7 +166,7 @@ export function ControlPage({ config, overview, onRefresh, onDemoFallback }: Pro
           </div>
 
           <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
-            <p className="text-xs font-semibold uppercase text-slate-500">Acción Directa Bomba / Aireador</p>
+            <p className="text-xs font-semibold uppercase text-slate-500">Acción Directa Relé JESSINIE / Bomba DaToo</p>
             <div className="mt-3 flex gap-3">
               <button
                 onClick={() =>
@@ -172,15 +204,18 @@ export function ControlPage({ config, overview, onRefresh, onDemoFallback }: Pro
           </div>
         </div>
 
-        {/* Editor de Umbrales */}
+        {/* Editor de Umbrales (pH y Temperatura) */}
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="mb-3 flex items-center gap-2">
             <SlidersHorizontal className="h-5 w-5 text-sky-600" />
-            <h3 className="text-base font-bold text-slate-900">Umbrales Óptimos del Estanque</h3>
+            <h3 className="text-base font-bold text-slate-900">Umbrales Óptimos (pH y Temperatura)</h3>
           </div>
           <div className="space-y-3">
             {thresholds.map((t) => (
-              <div key={t.parametro} className="grid grid-cols-12 items-center gap-2 rounded-xl border border-slate-100 bg-slate-50 p-2.5 text-xs">
+              <div
+                key={t.parametro}
+                className="grid grid-cols-12 items-center gap-2 rounded-xl border border-slate-100 bg-slate-50 p-3 text-xs"
+              >
                 <div className="col-span-4 font-semibold text-slate-800">
                   {PARAM_META[t.parametro].label} ({t.unidad})
                 </div>
@@ -194,7 +229,7 @@ export function ControlPage({ config, overview, onRefresh, onDemoFallback }: Pro
                       [t.parametro]: { min: e.target.value, max: prev[t.parametro]?.max ?? String(t.max_optimo) },
                     }))
                   }
-                  className="col-span-3 rounded-lg border border-slate-300 bg-white px-2 py-1"
+                  className="col-span-3 rounded-lg border border-slate-300 bg-white px-2 py-1.5"
                   aria-label={`Min ${t.parametro}`}
                 />
                 <input
@@ -207,7 +242,7 @@ export function ControlPage({ config, overview, onRefresh, onDemoFallback }: Pro
                       [t.parametro]: { min: prev[t.parametro]?.min ?? String(t.min_optimo), max: e.target.value },
                     }))
                   }
-                  className="col-span-3 rounded-lg border border-slate-300 bg-white px-2 py-1"
+                  className="col-span-3 rounded-lg border border-slate-300 bg-white px-2 py-1.5"
                   aria-label={`Max ${t.parametro}`}
                 />
                 <button
@@ -216,7 +251,7 @@ export function ControlPage({ config, overview, onRefresh, onDemoFallback }: Pro
                     const maxVal = Number(edits[t.parametro]?.max);
                     askAndRun(
                       `Actualizar umbral de ${PARAM_META[t.parametro].label}`,
-                      `Nuevo rango óptimo: ${minVal} a ${maxVal} ${t.unidad}. Se actualizará PostgreSQL y se enviará al ESP32.`,
+                      `Nuevo rango óptimo: ${minVal} a ${maxVal} ${t.unidad}. Se actualizará la BD y se enviará al ESP32.`,
                       async () => {
                         await updateThresholdApi(config, {
                           parametro: t.parametro as ParameterKey,
@@ -227,7 +262,7 @@ export function ControlPage({ config, overview, onRefresh, onDemoFallback }: Pro
                       }
                     );
                   }}
-                  className="col-span-2 inline-flex items-center justify-center rounded-lg bg-sky-600 p-1.5 text-white hover:bg-sky-700"
+                  className="col-span-2 inline-flex items-center justify-center rounded-lg bg-sky-600 p-2 text-white hover:bg-sky-700"
                   title="Guardar umbral"
                 >
                   <Save className="h-4 w-4" />
@@ -235,6 +270,40 @@ export function ControlPage({ config, overview, onRefresh, onDemoFallback }: Pro
               </div>
             ))}
           </div>
+        </div>
+      </div>
+
+      {/* Laboratorio Interactivo de Escenarios */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <FlaskConical className="h-5 w-5 text-indigo-600" />
+            <div>
+              <h3 className="text-base font-bold text-slate-900">Laboratorio Interactivo de 8 Escenarios</h3>
+              <p className="text-xs text-slate-500">
+                Inyecta condiciones límite reales por el pipeline de validación, calidad de datos, alertas y conectividad.
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={() => runScenario("normalizar")}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+          >
+            <RotateCcw className="h-3.5 w-3.5" /> Normalizar Estanque
+          </button>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {LAB_SCENARIOS.map((sc) => (
+            <button
+              key={sc.id}
+              onClick={() => runScenario(sc.id)}
+              className={`rounded-xl border p-3 text-left transition ${sc.tone}`}
+            >
+              <p className="text-xs font-bold">{sc.label}</p>
+              <p className="mt-1 text-[11px] opacity-85">{sc.desc}</p>
+            </button>
+          ))}
         </div>
       </div>
 
@@ -285,7 +354,6 @@ export function ControlPage({ config, overview, onRefresh, onDemoFallback }: Pro
         </div>
       </div>
 
-      {/* Modal de confirmación */}
       {confirmAction && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">

@@ -3,6 +3,7 @@ import type {
   AnalyticsSummary,
   CommEvent,
   ControlCommand,
+  LaboratoryScenario,
   OverviewResponse,
   ParameterKey,
   RejectedMessage,
@@ -69,7 +70,9 @@ async function fetchJson<T>(
       let detail = `HTTP ${res.status}`;
       try {
         const errBody = await res.json();
-        if (errBody?.detail) detail = typeof errBody.detail === "string" ? errBody.detail : JSON.stringify(errBody.detail);
+        if (errBody?.detail) {
+          detail = typeof errBody.detail === "string" ? errBody.detail : JSON.stringify(errBody.detail);
+        }
       } catch {
         // sin detalle JSON
       }
@@ -173,12 +176,25 @@ export async function patchAlertStatus(
   }
 }
 
+export async function bulkUpdateAlertsApi(
+  cfg: ServerConfig,
+  estado: "RECONOCIDA" | "RESUELTA"
+): Promise<{ updated: number; estado: string }> {
+  if (cfg.demoMode) {
+    return demoStore.bulkUpdateAlerts(estado);
+  }
+  return await fetchJson<{ updated: number; estado: string }>(cfg, "/api/alerts/bulk", {
+    method: "POST",
+    body: JSON.stringify({ estado }),
+  });
+}
+
 export async function fetchConnectivity(
   cfg: ServerConfig
 ): Promise<ApiResult<{ estado_actual: string; uptime_pct: number; events: CommEvent[] }>> {
   if (cfg.demoMode) {
     return {
-      data: { estado_actual: demoStore.estadoConexion, uptime_pct: 98.81, events: [...demoStore.events] },
+      data: { estado_actual: demoStore.estadoConexion, uptime_pct: 99.94, events: [...demoStore.events] },
       usedDemo: true,
     };
   }
@@ -190,7 +206,7 @@ export async function fetchConnectivity(
     return { data, usedDemo: false };
   } catch {
     return {
-      data: { estado_actual: demoStore.estadoConexion, uptime_pct: 98.81, events: [...demoStore.events] },
+      data: { estado_actual: demoStore.estadoConexion, uptime_pct: 99.94, events: [...demoStore.events] },
       usedDemo: true,
     };
   }
@@ -294,5 +310,18 @@ export async function sendControlCommandApi(
   return await fetchJson<ControlCommand>(cfg, "/api/commands", {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+export async function runLaboratoryScenarioApi(
+  cfg: ServerConfig,
+  escenario: LaboratoryScenario
+): Promise<{ escenario: string; detalle: string }> {
+  if (cfg.demoMode) {
+    return demoStore.runScenario(escenario);
+  }
+  return await fetchJson<{ escenario: string; detalle: string }>(cfg, "/api/simulate/scenario", {
+    method: "POST",
+    body: JSON.stringify({ escenario }),
   });
 }

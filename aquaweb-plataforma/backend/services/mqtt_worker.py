@@ -136,7 +136,7 @@ class AquaWebMQTTWorker:
                 self.processor.drain_buffer()
             except Exception as err:
                 logger.error("Error en bucle de supervisión: %s", err)
-            self._stop_event.wait(2.0)
+            self._stop_event.wait(3.0)
 
     def start(self) -> None:
         self._stop_event.clear()

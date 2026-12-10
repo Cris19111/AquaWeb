@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+import json
 import logging
 from typing import Any
 import uuid
@@ -14,8 +15,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
-from backend.config import settings
-from backend.database import Base, SessionLocal, check_db_connection, engine, get_db
+from backend.config import ACTIVE_PARAMETERS, settings
+from backend.database import (
+    Base,
+    SessionLocal,
+    check_db_connection,
+    get_active_db_engine_name,
+    get_db,
+    init_active_engine,
+)
 from backend.models import (
     Alerta,
     Dispositivo,
@@ -31,19 +39,30 @@ from backend.schemas import (
     AlertActionRequest,
     AlertOut,
     AnalyticsSummaryOut,
+    BulkAlertActionRequest,
     CommEventOut,
     CommandOut,
     ControlCommandRequest,
     DeviceOut,
     RejectedMessageOut,
+    SimulateScenarioRequest,
     ThresholdOut,
     ThresholdUpdateRequest,
 )
-from backend.services.analytics import aggregate_readings, compute_descriptive_analytics, compute_uptime_pct
+from backend.services.analytics import (
+    aggregate_readings,
+    compute_descriptive_analytics,
+    compute_deterministic_diagnosis,
+    compute_uptime_pct,
+)
 from backend.services.buffer import LocalTelemetryBuffer
 from backend.services.connectivity_monitor import ConnectivityMonitor
 from backend.services.mqtt_worker import AquaWebMQTTWorker
-from backend.services.telemetry_processor import TelemetryProcessor, ensure_default_entities
+from backend.services.telemetry_processor import (
+    TelemetryProcessor,
+    ensure_default_entities,
+    seed_demo_history_if_empty,
+)
 from backend.services.ws_manager import ws_manager
 
 logging.basicConfig(
@@ -82,7 +101,7 @@ def _resolve_range_window(
 
 
 def verify_api_key(x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> None:
-    """Protege endpoints críticos de control remoto y edición de umbrales."""
+    """Protege endpoints críticos de control remoto, umbrales, alertas masivas y laboratorio."""
     if not settings.api_key:
         return
     if not x_api_key or x_api_key != settings.api_key:
@@ -106,11 +125,14 @@ def _get_target_device(db: Session, device_id: str | None = None) -> Dispositivo
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     ws_manager.bind_loop(asyncio.get_running_loop())
-    if check_db_connection():
-        Base.metadata.create_all(bind=engine)
+    active_engine, _, engine_name = init_active_engine()
+    if check_db_connection(active_engine):
+        Base.metadata.create_all(bind=active_engine)
         with SessionLocal() as db:
             ensure_default_entities(db, settings.mqtt_device_id)
+            seed_demo_history_if_empty(db, settings.mqtt_device_id)
             db.commit()
+        logger.info("Base de datos activa (%s).", engine_name)
     else:
         logger.warning("Base de datos no accesible al iniciar; buffer local activado.")
     mqtt_worker.start()
@@ -122,8 +144,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="AquaWeb IoT API",
-    description="Plataforma determinística de telemetría, alertas y analítica descriptiva acuícola (sin IA/ML).",
-    version="1.0.0",
+    description="Plataforma determinística de telemetría (pH y Temperatura), alertas y analítica acuícola (sin IA/ML).",
+    version="1.1.0",
     lifespan=lifespan,
 )
 
@@ -143,6 +165,7 @@ def health_check() -> dict[str, Any]:
     return {
         "status": "ok",
         "database_connected": check_db_connection(),
+        "db_engine": get_active_db_engine_name(),
         "mqtt_connected": mqtt_worker.connected,
         "buffer_pending": telemetry_buffer.pending_count(),
         "timestamp": utcnow().isoformat(),
@@ -166,7 +189,7 @@ def get_overview(
 ) -> dict[str, Any]:
     device = _get_target_device(db, device_id)
     estanque = db.get(Estanque, device.estanque_id)
-    latest_two = list(
+    latest_twenty = list(
         db.scalars(
             select(LecturaTelemetria)
             .where(LecturaTelemetria.dispositivo_id == device.id)
@@ -176,7 +199,10 @@ def get_overview(
     )
     thresholds = list(
         db.scalars(
-            select(UmbralParametro).where(UmbralParametro.estanque_id == device.estanque_id)
+            select(UmbralParametro).where(
+                UmbralParametro.estanque_id == device.estanque_id,
+                UmbralParametro.parametro.in_(ACTIVE_PARAMETERS),
+            )
         )
     )
     active_alerts = list(
@@ -186,9 +212,15 @@ def get_overview(
             .order_by(desc(Alerta.creada_en))
         )
     )
-    recent_chron = list(reversed(latest_two))
-    latest = latest_two[0] if latest_two else None
-    previous = latest_two[1] if len(latest_two) > 1 else None
+    recent_chron = list(reversed(latest_twenty))
+    latest = latest_twenty[0] if latest_twenty else None
+    previous = latest_twenty[1] if len(latest_twenty) > 1 else None
+    thr_map = {u.parametro: u for u in thresholds}
+    diagnostico = compute_deterministic_diagnosis(
+        float(latest.ph) if latest else None,
+        float(latest.temperatura_c) if latest else None,
+        thr_map,
+    )
 
     def _serialize_reading(r: LecturaTelemetria | None) -> dict[str, Any] | None:
         if r is None:
@@ -221,9 +253,11 @@ def get_overview(
         "lectura_anterior": _serialize_reading(previous),
         "sparkline": [_serialize_reading(r) for r in recent_chron],
         "umbrales": [ThresholdOut.model_validate(u).model_dump(mode="json") for u in thresholds],
+        "diagnostico": diagnostico.model_dump(mode="json"),
         "alertas_activas": len(active_alerts),
         "buffer_pendiente": telemetry_buffer.pending_count(),
         "mqtt_conectado": mqtt_worker.connected,
+        "db_engine": get_active_db_engine_name(),
     }
 
 
@@ -313,6 +347,35 @@ def update_alert_status(
     return alerta
 
 
+@app.post("/api/alerts/bulk", dependencies=[Depends(verify_api_key)])
+def bulk_update_alerts(
+    body: BulkAlertActionRequest,
+    device_id: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Reconoce o resuelve masivamente alertas activas del dispositivo."""
+    device = _get_target_device(db, device_id)
+    target_states = ("ACTIVA",) if body.estado == "RECONOCIDA" else ("ACTIVA", "RECONOCIDA")
+    alertas = list(
+        db.scalars(
+            select(Alerta).where(
+                Alerta.dispositivo_id == device.id,
+                Alerta.estado.in_(target_states),
+            )
+        )
+    )
+    now = utcnow()
+    for al in alertas:
+        al.estado = body.estado
+        if body.estado == "RESUELTA":
+            al.resuelta_en = now
+    db.commit()
+    ws_manager.broadcast_threadsafe(
+        {"event": "alerts_bulk", "device_id": device.client_id_mqtt, "estado": body.estado, "updated": len(alertas)}
+    )
+    return {"updated": len(alertas), "estado": body.estado}
+
+
 @app.get("/api/connectivity/events")
 def get_connectivity_events(
     device_id: str | None = Query(default=None),
@@ -379,7 +442,10 @@ def get_thresholds(
     return list(
         db.scalars(
             select(UmbralParametro)
-            .where(UmbralParametro.estanque_id == device.estanque_id)
+            .where(
+                UmbralParametro.estanque_id == device.estanque_id,
+                UmbralParametro.parametro.in_(ACTIVE_PARAMETERS),
+            )
             .order_by(UmbralParametro.id.asc())
         )
     )
@@ -418,7 +484,7 @@ def update_threshold(
         tipo_orden="ACTUALIZAR_UMBRALES",
         payload_json=payload,
         estado="ENVIADA",
-        detalle_respuesta="Enviado al broker MQTT tras actualizar PostgreSQL.",
+        detalle_respuesta="Enviado al broker MQTT tras actualizar base de datos.",
     )
     db.add(orden)
     db.commit()
@@ -499,6 +565,83 @@ def send_control_command(
 
     mqtt_worker.publish_command(device.client_id_mqtt, payload)
     return orden
+
+
+@app.post("/api/simulate/scenario", dependencies=[Depends(verify_api_key)])
+def simulate_laboratory_scenario(
+    body: SimulateScenarioRequest,
+    device_id: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Ejecuta un escenario determinístico del Laboratorio de Pruebas por el pipeline real."""
+    device = _get_target_device(db, device_id)
+    dev_id = device.client_id_mqtt
+    topic_tel = f"{settings.topic_prefix(dev_id)}/telemetria"
+    now = utcnow()
+    esc = body.escenario
+
+    def _inject(ph: float, temp: float, actuador: bool, offset_s: int = 0) -> dict[str, Any]:
+        raw = json.dumps(
+            {
+                "device_id": dev_id,
+                "ph": ph,
+                "temperatura_c": temp,
+                "actuador_estado": actuador,
+                "modo_operacion": "AUTO",
+            }
+        ).encode("utf-8")
+        return telemetry_processor.process_raw_telemetry(
+            topic_tel, raw, dev_id, now=now + timedelta(seconds=offset_s)
+        )
+
+    if esc == "acidez_critica":
+        res = _inject(5.15, 26.8, True)
+        return {"escenario": esc, "detalle": "Inyectada acidez crítica (pH 5.15) con relé/bomba ON.", "resultado": res}
+    if esc == "alcalinidad_alta":
+        res = _inject(10.45, 28.4, True)
+        return {"escenario": esc, "detalle": "Inyectada alcalinidad alta (pH 10.45; riesgo NH3) con bomba ON.", "resultado": res}
+    if esc == "estres_termico":
+        res = _inject(7.95, 33.8, True)
+        return {"escenario": esc, "detalle": "Inyectado estrés térmico (33.8 °C > 30.0 °C) con bomba ON.", "resultado": res}
+    if esc == "frio_extremo":
+        res = _inject(7.75, 16.5, True)
+        return {"escenario": esc, "detalle": "Inyectado descenso térmico (16.5 °C < 20.0 °C) con bomba ON.", "resultado": res}
+    if esc == "sonda_congelada":
+        last_res: dict[str, Any] = {}
+        cycles = telemetry_processor.frozen_cycles
+        for i in range(cycles):
+            last_res = _inject(7.82, 26.4, False, offset_s=i * 5)
+        return {"escenario": esc, "detalle": f"Inyectados {cycles} ciclos idénticos; lectura marcada SOSPECHOSA.", "resultado": last_res}
+    if esc == "salto_abrupto":
+        _inject(7.80, 26.5, False, offset_s=0)
+        res = _inject(11.40, 26.7, True, offset_s=5)
+        return {"escenario": esc, "detalle": "Inyectado salto abrupto ΔpH=3.60 en 5 s; lectura marcada SOSPECHOSA.", "resultado": res}
+    if esc == "trama_corrupta":
+        bad = b'{"ph": 19.9, "temperatura_c": NaN, "broken": true'
+        res = telemetry_processor.process_raw_telemetry(topic_tel, bad, dev_id, now=now)
+        return {"escenario": esc, "detalle": "Trama corrupta rechazada y registrada en mensajes_rechazados.", "resultado": res}
+    if esc == "silencio_sin_datos":
+        connectivity_monitor.transition_device_state(
+            db,
+            device,
+            "SIN_DATOS",
+            "Silencio simulado desde Laboratorio Web (> 15 s sin telemetría).",
+            now=now,
+        )
+        db.commit()
+        return {"escenario": esc, "detalle": "Estado del dispositivo transicionado a SIN_DATOS."}
+    if esc == "desconexion_offline":
+        connectivity_monitor.handle_status_message(dev_id, b"OFFLINE", retain=False, now=now)
+        return {"escenario": esc, "detalle": "Simulado Testamento LWT OFFLINE."}
+
+    # normalizar
+    for i in range(telemetry_processor.resolve_cycles):
+        res = _inject(7.85 + i * 0.02, 27.1 + i * 0.05, False, offset_s=i * 5)
+    return {
+        "escenario": esc,
+        "detalle": "Lecturas estables dentro de rango óptimo; enlace ONLINE y alertas resueltas por histéresis.",
+        "resultado": res,
+    }
 
 
 @app.websocket("/ws/live")

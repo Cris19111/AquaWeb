@@ -113,9 +113,9 @@ class LecturaTelemetria(Base):
     dispositivo_id: Mapped[int] = mapped_column(ForeignKey("dispositivos.id", ondelete="CASCADE"), nullable=False)
     ph: Mapped[float] = mapped_column(Float, nullable=False)
     temperatura_c: Mapped[float] = mapped_column(Float, nullable=False)
-    tds_ppm: Mapped[float] = mapped_column(Float, nullable=False)
-    ec_ppm: Mapped[float] = mapped_column(Float, nullable=False)
-    salinidad_ppm: Mapped[float] = mapped_column(Float, nullable=False)
+    tds_ppm: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    ec_ppm: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    salinidad_ppm: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     actuador_estado: Mapped[bool] = mapped_column(Boolean, nullable=False)
     modo_operacion: Mapped[str] = mapped_column(String(10), nullable=False)
     calidad_dato: Mapped[str] = mapped_column(String(15), nullable=False, default="VALIDA")
@@ -154,6 +154,7 @@ class Alerta(Base):
     dispositivo: Mapped["Dispositivo"] = relationship(back_populates="alertas")
 
     __table_args__ = (
+        Index("idx_alertas_lectura", "lectura_id"),
         CheckConstraint("severidad IN ('ADVERTENCIA', 'CRITICA')", name="chk_alerta_sev"),
         CheckConstraint("estado IN ('ACTIVA', 'RECONOCIDA', 'RESUELTA')", name="chk_alerta_est"),
     )

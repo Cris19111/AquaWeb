@@ -1,13 +1,11 @@
-"""Firmware MicroPython v1.20+ para ESP32 — Plataforma AquaWeb IoT.
+"""Firmware MicroPython v1.20+ para ESP32 — Plataforma AquaWeb IoT (pH + Temperatura).
 
-Monitoreo y control determinístico (sin IA/ML) para estanques camaroneros:
-- GPIO 34: Potenciómetro pH (0.00 – 14.00 pH) con ADC.ATTN_11DB (nunca ATTN_11V)
-- GPIO 15: Sensor DHT22 de Temperatura (°C)
-- GPIO 35: Potenciómetro Conductividad/EC base (0 – 50000 ppm), derivando
-           coherentemente TDS (~0.48 * EC) y Salinidad (~0.65 * EC)
-- GPIO 2 : Actuador Bomba/Aireador (LED rojo + 220 Ohm)
-- GPIO 5 : Indicador de conectividad Wi-Fi/MQTT (LED azul + 220 Ohm)
-- GPIO 4 : Botón físico de bypass manual (PULL_DOWN, IRQ_RISING, debounce)
+Equivalente Wokwi del prototipo físico AITRIP ESP32 Type-C:
+- GPIO 34: Potenciómetro pH (0.00 – 14.00 pH) con ADC.ATTN_11DB (equiv. PH0-14 BNC + ADS1115 I2C)
+- GPIO 15: Sensor DHT22 de Temperatura (°C) (equiv. sonda impermeable DROK DS18B20 1-Wire)
+- GPIO 2 : Actuador Relé JESSINIE 5V + Bomba DaToo DC 5V + LED rojo (220 Ohm)
+- GPIO 5 : Indicador de conectividad Wi-Fi/MQTT (LED azul ELEGOO + 220 Ohm)
+- GPIO 4 : Botón físico de bypass manual (PULL_DOWN, IRQ_RISING, debounce 250 ms)
 """
 
 import dht
@@ -49,10 +47,9 @@ BACKOFF_INICIAL_S = 2
 BACKOFF_MAX_S = 60
 
 # ============================================================================
-# PINES GPIO (ESP32 DevKitC v4)
+# PINES GPIO (ESP32 DevKitC v4 / AITRIP ESP32 Type-C)
 # ============================================================================
 PIN_POT_PH = 34
-PIN_POT_EC = 35
 PIN_DHT_TEMP = 15
 PIN_LED_ACTUADOR = 2
 PIN_LED_CONEXION = 5
@@ -66,10 +63,6 @@ ADC_MAX_12BIT = 4095
 adc_ph = ADC(Pin(PIN_POT_PH))
 adc_ph.atten(ADC.ATTN_11DB)
 adc_ph.width(ADC.WIDTH_12BIT)
-
-adc_ec = ADC(Pin(PIN_POT_EC))
-adc_ec.atten(ADC.ATTN_11DB)
-adc_ec.width(ADC.WIDTH_12BIT)
 
 sensor_dht = dht.DHT22(Pin(PIN_DHT_TEMP))
 
@@ -87,9 +80,6 @@ btn_bypass = Pin(PIN_BTN_BYPASS, Pin.IN, Pin.PULL_DOWN)
 LIMITES_FISICOS = {
     "ph": (0.0, 14.0),
     "temperatura": (-5.0, 60.0),
-    "tds": (0.0, 50000.0),
-    "ec": (0.0, 80000.0),
-    "salinidad": (0.0, 50000.0),
 }
 
 estado_sistema = {
@@ -99,9 +89,6 @@ estado_sistema = {
     "umbrales": {
         "ph": {"min": 6.5, "max": 9.5},
         "temperatura": {"min": 20.0, "max": 30.0},
-        "tds": {"min": 4000.0, "max": 15000.0},
-        "ec": {"min": 10000.0, "max": 35000.0},
-        "salinidad": {"min": 5000.0, "max": 23000.0},
     },
 }
 
@@ -122,23 +109,19 @@ def isr_boton_bypass(pin):
 btn_bypass.irq(trigger=Pin.IRQ_RISING, handler=isr_boton_bypass)
 
 
+def voltaje_a_ph(voltaje_v, m=-5.70, b=21.34):
+    """Calibración lineal determinística con buffers DuvinDD (pH 4.00, 6.86, 9.18 @ 25 °C)."""
+    return round(max(0.0, min(14.0, m * voltaje_v + b)), 2)
+
+
 def leer_ph():
-    """Escala ADC 12-bit de GPIO 34 a pH 0.00 - 14.00."""
+    """Escala ADC 12-bit de GPIO 34 a pH 0.00 - 14.00 (equivalente Wokwi de PH0-14 + ADS1115)."""
     crudo = adc_ph.read()
     return round((crudo / ADC_MAX_12BIT) * 14.0, 2)
 
 
-def leer_conductividad_y_derivados():
-    """Lee EC en GPIO 35 (0 - 45000 ppm) y deriva TDS y Salinidad coherentemente."""
-    crudo = adc_ec.read()
-    ec_ppm = round((crudo / ADC_MAX_12BIT) * 45000.0, 2)
-    tds_ppm = round(min(50000.0, ec_ppm * 0.48), 2)
-    salinidad_ppm = round(min(50000.0, ec_ppm * 0.65), 2)
-    return ec_ppm, tds_ppm, salinidad_ppm
-
-
 def leer_temperatura(respaldo_temp):
-    """Lee DHT22 en GPIO 15 protegiendo fallos temporales 1-Wire."""
+    """Lee DHT22 en GPIO 15 protegiendo fallos temporales 1-Wire (equiv. DROK DS18B20)."""
     try:
         sensor_dht.measure()
         return round(sensor_dht.temperature(), 2), True
@@ -158,12 +141,6 @@ def actualizar_actuador(lecturas):
         or lecturas["ph"] > u["ph"]["max"]
         or lecturas["temperatura_c"] < u["temperatura"]["min"]
         or lecturas["temperatura_c"] > u["temperatura"]["max"]
-        or lecturas["tds_ppm"] < u["tds"]["min"]
-        or lecturas["tds_ppm"] > u["tds"]["max"]
-        or lecturas["ec_ppm"] < u["ec"]["min"]
-        or lecturas["ec_ppm"] > u["ec"]["max"]
-        or lecturas["salinidad_ppm"] < u["salinidad"]["min"]
-        or lecturas["salinidad_ppm"] > u["salinidad"]["max"]
     )
     estado_sistema["actuador_estado"] = fuera_rango
     led_actuador.value(1 if fuera_rango else 0)
@@ -260,7 +237,7 @@ def validar_y_aplicar_orden(payload_bytes):
             enviar_ack(command_id, "RECHAZADA", msg)
             return
         if nuevo_modo != "MANUAL":
-            msg = "No se permite forzar actuador en modo AUTO."
+            msg = "No se puede fijar 'actuador' en modo AUTO."
             print("[ORDEN RECHAZADA]", msg)
             enviar_ack(command_id, "RECHAZADA", msg)
             return
@@ -388,7 +365,6 @@ def conectar_mqtt(client_id):
 
 def capturar_lecturas(ultima_temp):
     ph = leer_ph()
-    ec_ppm, tds_ppm, salinidad_ppm = leer_conductividad_y_derivados()
     temp, dht_ok = leer_temperatura(ultima_temp)
     if dht_ok:
         ultima_temp = temp
@@ -396,9 +372,6 @@ def capturar_lecturas(ultima_temp):
         "device_id": DEVICE_ID,
         "ph": ph,
         "temperatura_c": temp,
-        "tds_ppm": tds_ppm,
-        "ec_ppm": ec_ppm,
-        "salinidad_ppm": salinidad_ppm,
     }
     return lecturas, ultima_temp
 
@@ -408,9 +381,6 @@ def publicar_telemetria(client, lecturas):
         "device_id": DEVICE_ID,
         "ph": lecturas["ph"],
         "temperatura_c": lecturas["temperatura_c"],
-        "tds_ppm": lecturas["tds_ppm"],
-        "ec_ppm": lecturas["ec_ppm"],
-        "salinidad_ppm": lecturas["salinidad_ppm"],
         "actuador_estado": estado_sistema["actuador_estado"],
         "modo_operacion": estado_sistema["modo_operacion"],
         "uptime_ms": time.ticks_ms(),
@@ -423,7 +393,7 @@ def publicar_telemetria(client, lecturas):
 def main():
     global mqtt_cliente_activo
     print("==================================================================")
-    print("  AquaWeb IoT — Plataforma Full-Stack (ESP32 MicroPython v1.20+)")
+    print("  AquaWeb IoT — ESP32 MicroPython v1.20+ (pH + Temperatura)")
     print("  Broker: {}:{} | Prefijo: {}".format(MQTT_BROKER, MQTT_PORT, TOPIC_PREFIX))
     print("==================================================================")
 

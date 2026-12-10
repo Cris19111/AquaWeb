@@ -73,19 +73,22 @@ export function ReportPage({ config, overview, onDemoFallback }: Props) {
       {/* Documento Imprimible */}
       <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
         <div className="border-b-2 border-sky-700 pb-4">
-          <p className="text-xs font-bold uppercase tracking-widest text-sky-700">AquaWeb IoT — Reporte Técnico Acuícola</p>
+          <p className="text-xs font-bold uppercase tracking-widest text-sky-700">
+            AquaWeb IoT — Reporte Técnico Acuícola (pH y Temperatura)
+          </p>
           <h1 className="mt-1 text-2xl font-bold text-slate-900">
-            {overview?.estanque?.nombre || "Estanque Camaronero #1"}
+            {overview?.estanque?.nombre || "Estanque Camaronero #1 - Aguadulce"}
           </h1>
           <p className="mt-1 text-xs text-slate-600">
-            Ubicación: {overview?.estanque?.ubicacion || "Panamá"} · Especie: {overview?.estanque?.especie || "Litopenaeus vannamei"} ·
-            Generado el {new Date().toLocaleString("es-PA")} · Periodo: Últimos {range}
+            Ubicación: {overview?.estanque?.ubicacion || "Panamá"} · Especie:{" "}
+            {overview?.estanque?.especie || "Litopenaeus vannamei"} · Generado el{" "}
+            {new Date().toLocaleString("es-PA")} · Periodo: Últimos {range}
           </p>
         </div>
 
         {analytics && (
           <>
-            <div className="my-6 grid grid-cols-2 gap-4 sm:grid-cols-4">
+            <div className="my-6 grid grid-cols-2 gap-4 sm:grid-cols-5">
               <div className="rounded-xl border border-slate-200 p-3">
                 <p className="text-xs text-slate-500">Índice de Salud</p>
                 <p className="text-xl font-bold text-emerald-700">{analytics.indice_salud_pct}%</p>
@@ -93,6 +96,10 @@ export function ReportPage({ config, overview, onDemoFallback }: Props) {
               <div className="rounded-xl border border-slate-200 p-3">
                 <p className="text-xs text-slate-500">Disponibilidad (Uptime)</p>
                 <p className="text-xl font-bold text-sky-700">{analytics.uptime_pct}%</p>
+              </div>
+              <div className="rounded-xl border border-slate-200 p-3">
+                <p className="text-xs text-slate-500">Pearson r (Temp-pH)</p>
+                <p className="text-xl font-bold text-indigo-700">{analytics.pearson_temp_ph.toFixed(4)}</p>
               </div>
               <div className="rounded-xl border border-slate-200 p-3">
                 <p className="text-xs text-slate-500">Lecturas Analizadas</p>
@@ -103,6 +110,15 @@ export function ReportPage({ config, overview, onDemoFallback }: Props) {
                 <p className="text-xl font-bold text-amber-700">{alerts.length}</p>
               </div>
             </div>
+
+            {analytics.diagnostico && (
+              <div className="mb-6 rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs">
+                <p className="font-bold text-slate-900">
+                  Diagnóstico Determinístico ({analytics.diagnostico.nivel}):{" "}
+                  <span className="font-normal">{analytics.diagnostico.resumen}</span>
+                </p>
+              </div>
+            )}
 
             <h2 className="mb-3 text-base font-bold text-slate-900">1. Resumen Estadístico de Calidad de Agua</h2>
             <table className="mb-6 w-full border-collapse border border-slate-300 text-xs">

@@ -9,6 +9,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# Variables físicas activas del proyecto (Informe Final: pH y Temperatura)
+ACTIVE_PARAMETERS: tuple[str, ...] = ("ph", "temperatura")
+
 PHYSICAL_LIMITS: dict[str, tuple[float, float]] = {
     "ph": (0.0, 14.0),
     "temperatura": (-5.0, 60.0),
@@ -20,18 +23,12 @@ PHYSICAL_LIMITS: dict[str, tuple[float, float]] = {
 DEFAULT_THRESHOLDS: dict[str, dict[str, float | str]] = {
     "ph": {"min_optimo": 6.5, "max_optimo": 9.5, "min_fisico": 0.0, "max_fisico": 14.0, "unidad": "pH"},
     "temperatura": {"min_optimo": 20.0, "max_optimo": 30.0, "min_fisico": -5.0, "max_fisico": 60.0, "unidad": "°C"},
-    "tds": {"min_optimo": 4000.0, "max_optimo": 15000.0, "min_fisico": 0.0, "max_fisico": 50000.0, "unidad": "ppm"},
-    "ec": {"min_optimo": 10000.0, "max_optimo": 35000.0, "min_fisico": 0.0, "max_fisico": 80000.0, "unidad": "ppm"},
-    "salinidad": {"min_optimo": 5000.0, "max_optimo": 23000.0, "min_fisico": 0.0, "max_fisico": 50000.0, "unidad": "ppm"},
 }
 
-# Saltos máximos físicamente plausibles entre dos lecturas consecutivas (<= 15 s)
+# Saltos máximos físicamente plausibles entre dos lecturas consecutivas (<= 30 s)
 MAX_ABRUPT_JUMP: dict[str, float] = {
     "ph": 2.5,
     "temperatura": 8.0,
-    "tds": 15000.0,
-    "ec": 25000.0,
-    "salinidad": 15000.0,
 }
 
 
@@ -60,6 +57,9 @@ class Settings(BaseSettings):
     command_timeout_seg: int = Field(default=15)
     alert_resolve_cycles: int = Field(default=2)
     buffer_file_path: str = Field(default="backend/data/buffer_pendiente.jsonl")
+    sqlite_fallback_path: str = Field(default="backend/data/aquaweb_local.db")
+    allow_sqlite_fallback: bool = Field(default=True)
+    db_connect_timeout_seg: int = Field(default=5)
 
     api_key: str = Field(default="aquaweb-dev-key-2026")
     cors_origins: str = Field(
@@ -77,6 +77,15 @@ class Settings(BaseSettings):
     def buffer_path(self) -> Path:
         p = Path(self.buffer_file_path)
         return p if p.is_absolute() else (BASE_DIR / p)
+
+    @property
+    def sqlite_path(self) -> Path:
+        p = Path(self.sqlite_fallback_path)
+        return p if p.is_absolute() else (BASE_DIR / p)
+
+    @property
+    def sqlite_fallback_url(self) -> str:
+        return f"sqlite:///{self.sqlite_path.as_posix()}"
 
     def topic_prefix(self, device_id: str | None = None) -> str:
         dev = device_id or self.mqtt_device_id

@@ -1,17 +1,18 @@
 """Procesador de telemetría: validación estricta, detección de fallos de sensor,
-alertas con histéresis/cooldown y buffer local ante caídas de PostgreSQL.
+alertas con histéresis/cooldown, semilla determinística y buffer local JSONL.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import logging
-from typing import Any, Callable
+import math
+from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -23,6 +24,7 @@ from backend.models import (
     EventoComunicacion,
     LecturaTelemetria,
     MensajeRechazado,
+    OrdenControl,
     UmbralParametro,
     utcnow,
 )
@@ -35,14 +37,11 @@ logger = logging.getLogger("aquaweb.telemetry")
 PARAM_FIELD_MAP: dict[str, str] = {
     "ph": "ph",
     "temperatura": "temperatura_c",
-    "tds": "tds_ppm",
-    "ec": "ec_ppm",
-    "salinidad": "salinidad_ppm",
 }
 
 
 def ensure_default_entities(db: Session, client_id_mqtt: str) -> Dispositivo:
-    """Garantiza la existencia del estanque, umbrales base y dispositivo MQTT."""
+    """Garantiza la existencia del estanque, umbrales base (pH y Temperatura) y dispositivo MQTT."""
     device = db.scalar(select(Dispositivo).where(Dispositivo.client_id_mqtt == client_id_mqtt))
     if device is not None:
         return device
@@ -80,7 +79,7 @@ def ensure_default_entities(db: Session, client_id_mqtt: str) -> Dispositivo:
     device = Dispositivo(
         estanque_id=estanque.id,
         client_id_mqtt=client_id_mqtt,
-        nombre=f"Nodo ESP32 ({client_id_mqtt})",
+        nombre=f"Nodo AITRIP ESP32 ({client_id_mqtt})",
         estado_conexion="OFFLINE",
         modo_operacion="AUTO",
         actuador_activo=False,
@@ -89,6 +88,174 @@ def ensure_default_entities(db: Session, client_id_mqtt: str) -> Dispositivo:
     db.add(device)
     db.flush()
     return device
+
+
+def seed_demo_history_if_empty(db: Session, client_id_mqtt: str) -> dict[str, int]:
+    """Siembra 7 días (168 h) de telemetría determinística de pH y Temperatura si el dispositivo no tiene lecturas."""
+    device = ensure_default_entities(db, client_id_mqtt)
+    existing_count = db.scalar(
+        select(func.count(LecturaTelemetria.id)).where(LecturaTelemetria.dispositivo_id == device.id)
+    ) or 0
+    if existing_count > 0:
+        return {"seeded_readings": 0}
+
+    now = utcnow()
+    base_ts = now - timedelta(hours=167)
+    rows: list[LecturaTelemetria] = []
+    for idx in range(168):
+        ts = base_ts + timedelta(hours=idx)
+        day_phase = ((ts.hour + ts.minute / 60.0) / 24.0) * 2.0 * math.pi
+        ph_val = 7.90 + 0.62 * math.sin(day_phase - 1.5) + ((idx % 7) - 3) * 0.04
+        if 42 <= idx <= 44:
+            ph_val += 1.35
+        if 118 <= idx <= 120:
+            ph_val -= 1.45
+
+        temp_val = 27.05 + 2.15 * math.sin(day_phase - 1.6) + ((idx % 5) - 2) * 0.08
+        if 134 <= idx <= 136:
+            temp_val += 1.95
+
+        ph_val = round(max(0.0, min(14.0, ph_val)), 2)
+        temp_val = round(max(-5.0, min(60.0, temp_val)), 2)
+        act_val = ph_val < 6.5 or ph_val > 9.5 or temp_val < 20.0 or temp_val > 30.0
+        calidad = "SOSPECHOSA" if idx in (90, 91) else "VALIDA"
+
+        rows.append(
+            LecturaTelemetria(
+                dispositivo_id=device.id,
+                ph=ph_val,
+                temperatura_c=temp_val,
+                tds_ppm=0.0,
+                ec_ppm=0.0,
+                salinidad_ppm=0.0,
+                actuador_estado=act_val,
+                modo_operacion="AUTO",
+                calidad_dato=calidad,
+                timestamp_dispositivo=ts,
+                recibido_en=ts + timedelta(seconds=1),
+            )
+        )
+    db.add_all(rows)
+
+    device.estado_conexion = "ONLINE"
+    device.ultimo_latido = now - timedelta(seconds=3)
+    device.modo_operacion = "AUTO"
+    device.actuador_activo = bool(rows[-1].actuador_estado)
+
+    if (db.scalar(select(func.count(Alerta.id)).where(Alerta.dispositivo_id == device.id)) or 0) == 0:
+        db.add_all(
+            [
+                Alerta(
+                    dispositivo_id=device.id,
+                    parametro="ph",
+                    valor_detectado=9.75,
+                    umbral_infringido="> 9.50 pH",
+                    severidad="ADVERTENCIA",
+                    mensaje="pH elevado por alta fotosíntesis vespertina; aireador activado automáticamente.",
+                    estado="RESUELTA",
+                    creada_en=now - timedelta(days=5),
+                    resuelta_en=now - timedelta(days=4, hours=21),
+                ),
+                Alerta(
+                    dispositivo_id=device.id,
+                    parametro="temperatura",
+                    valor_detectado=31.35,
+                    umbral_infringido="> 30.00 °C",
+                    severidad="CRITICA",
+                    mensaje="Temperatura superficial excedió 30.0 °C durante pico solar.",
+                    estado="RESUELTA",
+                    creada_en=now - timedelta(days=1, hours=12),
+                    resuelta_en=now - timedelta(days=1, hours=9),
+                ),
+                Alerta(
+                    dispositivo_id=device.id,
+                    parametro="sensor_congelado",
+                    valor_detectado=7.90,
+                    umbral_infringido="mantenimiento_sensor",
+                    severidad="ADVERTENCIA",
+                    mensaje="Posible sonda pH congelada detectada en ciclos consecutivos; verificar calibración DuvinDD.",
+                    estado="ACTIVA",
+                    creada_en=now - timedelta(hours=6),
+                    resuelta_en=None,
+                ),
+            ]
+        )
+
+    if (db.scalar(select(func.count(EventoComunicacion.id)).where(EventoComunicacion.dispositivo_id == device.id)) or 0) == 0:
+        db.add_all(
+            [
+                EventoComunicacion(
+                    dispositivo_id=device.id,
+                    estado_anterior="INICIAL",
+                    estado_nuevo="ONLINE",
+                    gravedad="INFO",
+                    detalle="Nodo AITRIP ESP32 conectado al broker MQTT (ONLINE retenido).",
+                    registrado_en=now - timedelta(days=7),
+                ),
+                EventoComunicacion(
+                    dispositivo_id=device.id,
+                    estado_anterior="ONLINE",
+                    estado_nuevo="SIN_DATOS",
+                    gravedad="WARNING",
+                    detalle="Sin telemetría durante 20.4 s (umbral 15 s).",
+                    registrado_en=now - timedelta(days=4, hours=6),
+                ),
+                EventoComunicacion(
+                    dispositivo_id=device.id,
+                    estado_anterior="SIN_DATOS",
+                    estado_nuevo="ONLINE",
+                    gravedad="INFO",
+                    detalle="Telemetría restablecida tras reconexión Wi-Fi.",
+                    registrado_en=now - timedelta(days=4, hours=5, minutes=58),
+                ),
+            ]
+        )
+
+    if (db.scalar(select(func.count(OrdenControl.id)).where(OrdenControl.dispositivo_id == device.id)) or 0) == 0:
+        db.add_all(
+            [
+                OrdenControl(
+                    dispositivo_id=device.id,
+                    command_id="11111111-1111-4111-8111-111111111111",
+                    tipo_orden="CONTROL_ACTUADOR",
+                    payload_json={"modo": "MANUAL", "actuador": 1},
+                    estado="APLICADA",
+                    detalle_respuesta="Relé JESSINIE / Bomba DaToo encendida en modo MANUAL por orden remota.",
+                    creada_en=now - timedelta(days=3, hours=17),
+                    actualizada_en=now - timedelta(days=3, hours=17) + timedelta(seconds=2),
+                ),
+                OrdenControl(
+                    dispositivo_id=device.id,
+                    command_id="22222222-2222-4222-8222-222222222222",
+                    tipo_orden="CAMBIO_MODO",
+                    payload_json={"modo": "AUTO"},
+                    estado="APLICADA",
+                    detalle_respuesta="Modo AUTO restaurado correctamente.",
+                    creada_en=now - timedelta(days=3, hours=15),
+                    actualizada_en=now - timedelta(days=3, hours=15) + timedelta(seconds=1),
+                ),
+            ]
+        )
+
+    if (db.scalar(select(func.count(MensajeRechazado.id))) or 0) == 0:
+        db.add_all(
+            [
+                MensajeRechazado(
+                    topico=f"utp/ds8/{settings.mqtt_grupo}/aquaweb/{client_id_mqtt}/telemetria",
+                    payload_crudo='{"ph": 19.8, "temperatura_c": 27.1, "actuador_estado": false, "modo_operacion": "AUTO"}',
+                    motivo_rechazo="Validación de telemetría fallida: ph: 'ph' fuera de rango físico [0.0, 14.0]: 19.8.",
+                    recibido_en=now - timedelta(days=2, hours=11),
+                ),
+                MensajeRechazado(
+                    topico=f"utp/ds8/{settings.mqtt_grupo}/aquaweb/{client_id_mqtt}/telemetria",
+                    payload_crudo="{ph: 7.6, temperatura_c: NaN",
+                    motivo_rechazo="JSON corrupto o con NaN/Infinity.",
+                    recibido_en=now - timedelta(days=1, hours=4),
+                ),
+            ]
+        )
+
+    return {"seeded_readings": len(rows)}
 
 
 def _reject_nan_constant(val: str) -> Any:
@@ -112,8 +279,8 @@ class TelemetryProcessor:
         self.frozen_cycles = frozen_cycles or settings.frozen_sensor_cycles
         self.resolve_cycles = resolve_cycles or settings.alert_resolve_cycles
 
-        # Historial corto en memoria por dispositivo para detectar congelamiento y saltos
-        self._recent_vectors: dict[str, deque[tuple[float, float, float, float, float]]] = defaultdict(
+        # Historial corto en memoria por dispositivo para detectar congelamiento y saltos (pH, Temp)
+        self._recent_vectors: dict[str, deque[tuple[float, float]]] = defaultdict(
             lambda: deque(maxlen=max(self.frozen_cycles, 5))
         )
         self._last_reading_meta: dict[str, tuple[datetime, dict[str, float]]] = {}
@@ -146,9 +313,12 @@ class TelemetryProcessor:
                 raw_obj["actuador_estado"] = raw_obj["actuador"]
             if "modo_operacion" not in raw_obj and "modo" in raw_obj:
                 raw_obj["modo_operacion"] = raw_obj["modo"]
-            raw_obj.setdefault("ec_ppm", 21500.0)
-            raw_obj.setdefault("tds_ppm", 10320.0)
-            raw_obj.setdefault("salinidad_ppm", 13975.0)
+
+        if isinstance(raw_obj, dict):
+            raw_obj = dict(raw_obj)
+            raw_obj.setdefault("ec_ppm", 0.0)
+            raw_obj.setdefault("tds_ppm", 0.0)
+            raw_obj.setdefault("salinidad_ppm", 0.0)
 
         try:
             validated = TelemetryPayloadIn.model_validate(raw_obj)
@@ -163,15 +333,9 @@ class TelemetryProcessor:
         payload: TelemetryPayloadIn,
         now: datetime,
     ) -> tuple[str, list[tuple[str, str, float]]]:
-        """Detecta sensor congelado (N ciclos idénticos) y saltos abruptos improbables."""
+        """Detecta sensor congelado (N ciclos idénticos) y saltos abruptos improbables en pH/Temp."""
         faults: list[tuple[str, str, float]] = []
-        vec = (
-            payload.ph,
-            payload.temperatura_c,
-            payload.tds_ppm,
-            payload.ec_ppm,
-            payload.salinidad_ppm,
-        )
+        vec = (payload.ph, payload.temperatura_c)
         history = self._recent_vectors[device_key]
         history.append(vec)
 
@@ -180,7 +344,7 @@ class TelemetryProcessor:
                 (
                     "sensor_congelado",
                     f"Valores exactamente idénticos durante {self.frozen_cycles} ciclos consecutivos "
-                    f"(pH={payload.ph}, Temp={payload.temperatura_c} °C, EC={payload.ec_ppm} ppm).",
+                    f"(pH={payload.ph}, Temp={payload.temperatura_c} °C).",
                     payload.ph,
                 )
             )
@@ -188,9 +352,6 @@ class TelemetryProcessor:
         current_map = {
             "ph": payload.ph,
             "temperatura": payload.temperatura_c,
-            "tds": payload.tds_ppm,
-            "ec": payload.ec_ppm,
-            "salinidad": payload.salinidad_ppm,
         }
         prev = self._last_reading_meta.get(device_key)
         if prev is not None:
@@ -337,9 +498,9 @@ class TelemetryProcessor:
             dispositivo_id=device.id,
             ph=payload.ph,
             temperatura_c=payload.temperatura_c,
-            tds_ppm=payload.tds_ppm,
-            ec_ppm=payload.ec_ppm,
-            salinidad_ppm=payload.salinidad_ppm,
+            tds_ppm=0.0,
+            ec_ppm=0.0,
+            salinidad_ppm=0.0,
             actuador_estado=payload.actuador_estado,
             modo_operacion=payload.modo_operacion,
             calidad_dato=calidad_dato,
@@ -374,9 +535,9 @@ class TelemetryProcessor:
                 "dispositivo_id": device.id,
                 "ph": lectura.ph,
                 "temperatura_c": lectura.temperatura_c,
-                "tds_ppm": lectura.tds_ppm,
-                "ec_ppm": lectura.ec_ppm,
-                "salinidad_ppm": lectura.salinidad_ppm,
+                "tds_ppm": 0.0,
+                "ec_ppm": 0.0,
+                "salinidad_ppm": 0.0,
                 "actuador_estado": lectura.actuador_estado,
                 "modo_operacion": lectura.modo_operacion,
                 "calidad_dato": lectura.calidad_dato,
@@ -385,7 +546,7 @@ class TelemetryProcessor:
         }
 
     def drain_buffer(self) -> int:
-        """Drena en lote las lecturas almacenadas en buffer_pendiente.jsonl hacia PostgreSQL."""
+        """Drena en lote las lecturas almacenadas en buffer_pendiente.jsonl hacia la BD."""
         if self.buffer.pending_count() == 0:
             return 0
 
@@ -405,7 +566,7 @@ class TelemetryProcessor:
 
         drained = self.buffer.drain(_persist_one)
         if drained:
-            logger.info("Drenadas %d lecturas desde buffer local hacia PostgreSQL.", drained)
+            logger.info("Drenadas %d lecturas desde buffer local hacia base de datos.", drained)
         return drained
 
     def process_raw_telemetry(
@@ -434,13 +595,16 @@ class TelemetryProcessor:
                     db.commit()
             except SQLAlchemyError as db_err:
                 logger.error("No se pudo auditar mensaje rechazado (BD caída): %s", db_err)
+            if self.ws is not None:
+                self.ws.broadcast_threadsafe(
+                    {"event": "rejected_message", "topico": topic, "motivo": err_msg, "recibido_en": ts.isoformat()}
+                )
             return {"status": "rejected", "reason": err_msg}
 
         dev_key = validated.device_id or device_id_mqtt
         calidad_dato, faults = self._detect_sensor_faults(dev_key, validated, ts)
 
         try:
-            # Primero drenar pendientes si la BD volvió a estar disponible
             self.drain_buffer()
             with self.session_factory() as db:
                 event_payload = self._persist_validated_record(
@@ -456,7 +620,7 @@ class TelemetryProcessor:
                 self.ws.broadcast_threadsafe(event_payload)
             return {"status": "persisted", "calidad_dato": calidad_dato, "faults": len(faults)}
         except SQLAlchemyError as db_err:
-            logger.error("PostgreSQL no disponible (%s). Guardando lectura en buffer local.", db_err)
+            logger.error("Base de datos no disponible (%s). Guardando lectura en buffer local.", db_err)
             self.buffer.append(
                 {
                     "device_id": dev_key,

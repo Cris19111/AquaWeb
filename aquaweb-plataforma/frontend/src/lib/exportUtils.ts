@@ -1,4 +1,4 @@
-import type { TelemetryReading } from "../types";
+import type { RejectedMessage, TelemetryReading } from "../types";
 
 function triggerDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
@@ -16,9 +16,6 @@ export function exportReadingsCSV(readings: TelemetryReading[], filename = "aqua
     "recibido_en",
     "ph",
     "temperatura_c",
-    "tds_ppm",
-    "ec_ppm",
-    "salinidad_ppm",
     "actuador_estado",
     "modo_operacion",
     "calidad_dato",
@@ -28,13 +25,23 @@ export function exportReadingsCSV(readings: TelemetryReading[], filename = "aqua
       r.recibido_en,
       r.ph,
       r.temperatura_c,
-      r.tds_ppm,
-      r.ec_ppm,
-      r.salinidad_ppm,
       r.actuador_estado ? "ON" : "OFF",
       r.modo_operacion,
       r.calidad_dato,
     ].join(",")
+  );
+  const csv = [headers.join(","), ...rows].join("\n");
+  triggerDownload(new Blob([csv], { type: "text/csv;charset=utf-8;" }), filename);
+}
+
+export function exportRejectedCSV(
+  rejected: RejectedMessage[],
+  filename = "aquaweb_mensajes_rechazados.csv"
+): void {
+  const escape = (val: string) => `"${val.replace(/"/g, '""')}"`;
+  const headers = ["recibido_en", "topico", "motivo_rechazo", "payload_crudo"];
+  const rows = rejected.map((m) =>
+    [m.recibido_en, escape(m.topico), escape(m.motivo_rechazo), escape(m.payload_crudo)].join(",")
   );
   const csv = [headers.join(","), ...rows].join("\n");
   triggerDownload(new Blob([csv], { type: "text/csv;charset=utf-8;" }), filename);

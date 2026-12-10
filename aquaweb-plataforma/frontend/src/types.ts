@@ -1,4 +1,16 @@
-export type ParameterKey = "ph" | "temperatura" | "tds" | "ec" | "salinidad";
+export type ParameterKey = "ph" | "temperatura";
+
+export type LaboratoryScenario =
+  | "acidez_critica"
+  | "alcalinidad_alta"
+  | "estres_termico"
+  | "frio_extremo"
+  | "sonda_congelada"
+  | "salto_abrupto"
+  | "trama_corrupta"
+  | "silencio_sin_datos"
+  | "desconexion_offline"
+  | "normalizar";
 
 export interface Estanque {
   id: number;
@@ -25,9 +37,9 @@ export interface TelemetryReading {
   dispositivo_id?: number;
   ph: number;
   temperatura_c: number;
-  tds_ppm: number;
-  ec_ppm: number;
-  salinidad_ppm: number;
+  tds_ppm?: number;
+  ec_ppm?: number;
+  salinidad_ppm?: number;
   actuador_estado: boolean;
   modo_operacion: "AUTO" | "MANUAL";
   calidad_dato: "VALIDA" | "SOSPECHOSA";
@@ -47,6 +59,23 @@ export interface Threshold {
   actualizado_en: string;
 }
 
+export interface DeterministicDiagnosis {
+  nivel: "OPTIMO" | "ADVERTENCIA" | "CRITICO";
+  resumen: string;
+  recomendaciones: string[];
+  reglas_activadas: string[];
+}
+
+export interface CorrelationInfo {
+  par: string;
+  pearson_r: number;
+  fuerza: string;
+  direccion: string;
+  muestras: number;
+  interpretacion: string;
+  puntos: Array<{ temperatura_c: number; ph: number }>;
+}
+
 export interface OverviewResponse {
   estanque: Estanque | null;
   dispositivo: DeviceInfo;
@@ -54,9 +83,11 @@ export interface OverviewResponse {
   lectura_anterior: TelemetryReading | null;
   sparkline: TelemetryReading[];
   umbrales: Threshold[];
+  diagnostico?: DeterministicDiagnosis;
   alertas_activas: number;
   buffer_pendiente: number;
   mqtt_conectado: boolean;
+  db_engine?: string;
 }
 
 export interface ParameterStats {
@@ -84,7 +115,10 @@ export interface AnalyticsSummary {
   lecturas_sospechosas: number;
   indice_salud_pct: number;
   uptime_pct: number;
+  pearson_temp_ph: number;
   parametros: ParameterStats[];
+  correlaciones: CorrelationInfo[];
+  diagnostico: DeterministicDiagnosis;
   violaciones_por_franja: { manana: number; tarde: number; noche: number };
 }
 

@@ -4,17 +4,22 @@ import {
   Activity,
   BarChart3,
   Clock,
+  Cpu,
+  ExternalLink,
   FileText,
+  Play,
   Radio,
   Settings,
   ShieldAlert,
   Sliders,
+  Square,
   Waves,
   Wifi,
   WifiOff,
 } from "lucide-react";
 import { ServerConfigModal } from "./components/ServerConfigModal";
 import { buildWsUrl, fetchOverview, loadServerConfig, saveServerConfig } from "./lib/api";
+import { WOKWI_PROJECT_URL, demoStore } from "./lib/demoData";
 import { AlertsAuditPage } from "./pages/AlertsAuditPage";
 import { AnalyticsPage } from "./pages/AnalyticsPage";
 import { ControlPage } from "./pages/ControlPage";
@@ -29,6 +34,8 @@ export default function App() {
   const [demoFallback, setDemoFallback] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
   const [showConfigModal, setShowConfigModal] = useState(false);
+  const [autoSim, setAutoSim] = useState(false);
+  const [liveTick, setLiveTick] = useState(0);
 
   const refreshOverview = useCallback(() => {
     fetchOverview(config).then((res) => {
@@ -42,6 +49,18 @@ export default function App() {
     const poll = setInterval(refreshOverview, 10000);
     return () => clearInterval(poll);
   }, [refreshOverview]);
+
+  // Auto-Sim 5s cuando el Modo Demo está activo
+  const isDemoActive = config.demoMode || demoFallback;
+  useEffect(() => {
+    if (!isDemoActive || !autoSim) return;
+    const timer = setInterval(() => {
+      demoStore.stepSimulation();
+      refreshOverview();
+      setLiveTick((t) => t + 1);
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [isDemoActive, autoSim, refreshOverview]);
 
   // Conexión WebSocket en tiempo real (/ws/live) con reconexión automática
   useEffect(() => {
@@ -70,6 +89,7 @@ export default function App() {
         };
         ws.onmessage = () => {
           refreshOverview();
+          setLiveTick((t) => t + 1);
         };
       } catch {
         setWsConnected(false);
@@ -100,25 +120,22 @@ export default function App() {
     OFFLINE: "bg-rose-500/15 text-rose-700 ring-rose-300",
   }[deviceStatus];
 
-  const isDemoActive = config.demoMode || demoFallback;
-
   const navItems = [
     { to: "/", label: "Tiempo Real", icon: Activity },
     { to: "/historico", label: "Histórico", icon: Clock },
     { to: "/analitica", label: "Analítica", icon: BarChart3 },
     { to: "/alertas", label: "Alertas y Auditoría", icon: ShieldAlert },
-    { to: "/control", label: "Control Remoto", icon: Sliders },
+    { to: "/control", label: "Control y Lab", icon: Sliders },
     { to: "/reporte", label: "Reporte PDF", icon: FileText },
   ];
 
   return (
     <HashRouter>
       <div className="min-h-screen bg-slate-50">
-        {/* Banner discreto de Modo Demo */}
         {isDemoActive && (
           <div className="no-print flex flex-wrap items-center justify-between gap-2 bg-amber-500 px-4 py-1.5 text-xs font-semibold text-slate-950">
             <span>
-              Modo Demostración Offline activo — mostrando datos acuícolas simulados locales
+              Modo Demostración Offline activo — mostrando datos determinísticos locales de pH y Temperatura
               {!config.demoMode ? " (backend no detectado en la URL configurada)." : "."}
             </span>
             <button
@@ -130,7 +147,6 @@ export default function App() {
           </div>
         )}
 
-        {/* Barra superior de estado en tiempo real */}
         <header className="no-print sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
           <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
             <div className="flex items-center gap-2.5">
@@ -139,11 +155,10 @@ export default function App() {
               </div>
               <div>
                 <h1 className="text-base font-bold leading-tight text-slate-900">AquaWeb IoT</h1>
-                <p className="text-[11px] text-slate-500">Telemetría y Control Acuícola</p>
+                <p className="text-[11px] text-slate-500">pH (ADS1115) &amp; Temperatura (DS18B20)</p>
               </div>
             </div>
 
-            {/* Indicadores en vivo */}
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-bold ring-1 ${statusBadge}`}>
                 <Radio className="h-3.5 w-3.5" />
@@ -174,11 +189,31 @@ export default function App() {
                 {wsConnected ? "WS Live" : isDemoActive ? "Demo" : "HTTP"}
               </span>
 
-              {overview?.ultima_lectura && (
-                <span className="hidden text-slate-400 lg:inline">
-                  Última: {new Date(overview.ultima_lectura.recibido_en).toLocaleTimeString("es-PA")}
-                </span>
+              {isDemoActive && (
+                <button
+                  onClick={() => setAutoSim((s) => !s)}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-semibold transition ${
+                    autoSim
+                      ? "border-emerald-500 bg-emerald-50 text-emerald-700"
+                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                  }`}
+                  title="Genera una lectura simulada cada 5 segundos en Modo Demo"
+                >
+                  {autoSim ? <Square className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                  Auto-Sim 5s
+                </button>
               )}
+
+              <a
+                href={WOKWI_PROJECT_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 font-semibold text-sky-700 hover:bg-sky-100"
+              >
+                <Cpu className="h-3.5 w-3.5" />
+                Wokwi
+                <ExternalLink className="h-3 w-3" />
+              </a>
 
               <button
                 onClick={toggleDemoQuick}
@@ -200,7 +235,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* Navegación principal */}
           <nav className="mx-auto flex max-w-7xl gap-1 overflow-x-auto px-4 pb-2">
             {navItems.map(({ to, label, icon: Icon }) => (
               <NavLink
@@ -227,7 +261,10 @@ export default function App() {
             <Route path="/" element={<OverviewPage overview={overview} />} />
             <Route path="/historico" element={<HistoryPage config={config} onDemoFallback={setDemoFallback} />} />
             <Route path="/analitica" element={<AnalyticsPage config={config} onDemoFallback={setDemoFallback} />} />
-            <Route path="/alertas" element={<AlertsAuditPage config={config} onDemoFallback={setDemoFallback} />} />
+            <Route
+              path="/alertas"
+              element={<AlertsAuditPage config={config} onDemoFallback={setDemoFallback} liveTick={liveTick} />}
+            />
             <Route
               path="/control"
               element={
@@ -236,6 +273,7 @@ export default function App() {
                   overview={overview}
                   onRefresh={refreshOverview}
                   onDemoFallback={setDemoFallback}
+                  liveTick={liveTick}
                 />
               }
             />

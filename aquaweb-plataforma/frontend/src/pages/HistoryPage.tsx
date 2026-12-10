@@ -29,8 +29,6 @@ export function HistoryPage({ config, onDemoFallback }: Props) {
   const [customStart, setCustomStart] = useState("");
   const [customEnd, setCustomEnd] = useState("");
   const [paramPrimary, setParamPrimary] = useState<ParameterKey>("ph");
-  const [compareLeft, setCompareLeft] = useState<ParameterKey>("temperatura");
-  const [compareRight, setCompareRight] = useState<ParameterKey>("ph");
 
   const [readings, setReadings] = useState<TelemetryReading[]>([]);
   const [thresholds, setThresholds] = useState<Threshold[]>([]);
@@ -67,12 +65,8 @@ export function HistoryPage({ config, onDemoFallback }: Props) {
   const activeMeta = PARAM_META[paramPrimary];
   const activeThr = thresholds.find((t) => t.parametro === paramPrimary);
 
-  const leftMeta = PARAM_META[compareLeft];
-  const rightMeta = PARAM_META[compareRight];
-
   return (
     <div className="space-y-6">
-      {/* Barra de filtros y exportación */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -143,7 +137,7 @@ export function HistoryPage({ config, onDemoFallback }: Props) {
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-base font-bold text-slate-900">
-              Serie de Tiempo — {activeMeta.label} ({activeMeta.unit})
+              Serie de Tiempo — {activeMeta.label} ({activeMeta.sensor})
             </h3>
             <p className="text-xs text-slate-500">
               Banda verde sombreada indica el rango óptimo configurado (
@@ -198,41 +192,13 @@ export function HistoryPage({ config, onDemoFallback }: Props) {
         </div>
       </div>
 
-      {/* Gráfica comparativa de doble eje */}
+      {/* Gráfica comparativa de doble eje: Temperatura vs pH */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-base font-bold text-slate-900">Análisis Comparativo de Doble Eje</h3>
-            <p className="text-xs text-slate-500">
-              Cruza dos variables acuícolas en el mismo periodo (ej. Temperatura vs. pH o EC vs. Salinidad).
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <label className="font-semibold text-slate-600">Eje Izq:</label>
-            <select
-              value={compareLeft}
-              onChange={(e) => setCompareLeft(e.target.value as ParameterKey)}
-              className="rounded-lg border border-slate-300 px-2.5 py-1"
-            >
-              {(Object.keys(PARAM_META) as ParameterKey[]).map((k) => (
-                <option key={k} value={k}>
-                  {PARAM_META[k].label}
-                </option>
-              ))}
-            </select>
-            <label className="ml-2 font-semibold text-slate-600">Eje Der:</label>
-            <select
-              value={compareRight}
-              onChange={(e) => setCompareRight(e.target.value as ParameterKey)}
-              className="rounded-lg border border-slate-300 px-2.5 py-1"
-            >
-              {(Object.keys(PARAM_META) as ParameterKey[]).map((k) => (
-                <option key={k} value={k}>
-                  {PARAM_META[k].label}
-                </option>
-              ))}
-            </select>
-          </div>
+        <div className="mb-4">
+          <h3 className="text-base font-bold text-slate-900">Análisis Comparativo de Doble Eje (Temperatura vs. pH)</h3>
+          <p className="text-xs text-slate-500">
+            Cruce simultáneo de Temperatura superficial (DROK DS18B20) y pH (PH0-14 + ADS1115).
+          </p>
         </div>
 
         <div className="h-80 w-full">
@@ -240,25 +206,25 @@ export function HistoryPage({ config, onDemoFallback }: Props) {
             <LineChart data={chartData} margin={{ top: 10, right: 20, left: 4, bottom: 5 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
               <XAxis dataKey="hora" tick={{ fontSize: 11 }} minTickGap={35} />
-              <YAxis yAxisId="left" tick={{ fontSize: 11 }} stroke={leftMeta.color} domain={["auto", "auto"]} />
-              <YAxis yAxisId="right" orientation="right" tick={{ fontSize: 11 }} stroke={rightMeta.color} domain={["auto", "auto"]} />
+              <YAxis yAxisId="left" tick={{ fontSize: 11 }} stroke={PARAM_META.temperatura.color} domain={["auto", "auto"]} />
+              <YAxis yAxisId="right" orientation="right" tick={{ fontSize: 11 }} stroke={PARAM_META.ph.color} domain={["auto", "auto"]} />
               <Tooltip />
               <Legend />
               <Line
                 yAxisId="left"
                 type="monotone"
-                dataKey={leftMeta.field as string}
-                name={`${leftMeta.label} (${leftMeta.unit})`}
-                stroke={leftMeta.color}
+                dataKey="temperatura_c"
+                name="Temperatura (°C)"
+                stroke={PARAM_META.temperatura.color}
                 strokeWidth={2}
                 dot={false}
               />
               <Line
                 yAxisId="right"
                 type="monotone"
-                dataKey={rightMeta.field as string}
-                name={`${rightMeta.label} (${rightMeta.unit})`}
-                stroke={rightMeta.color}
+                dataKey="ph"
+                name="pH (pH)"
+                stroke={PARAM_META.ph.color}
                 strokeWidth={2}
                 dot={false}
               />

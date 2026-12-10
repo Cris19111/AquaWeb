@@ -22,16 +22,16 @@ def _validate_strict_finite_number(value: Any, field_name: str, lo: float, hi: f
 
 
 class TelemetryPayloadIn(BaseModel):
-    """Valida tramas MQTT entrantes de las 5 variables acuícolas."""
+    """Valida tramas MQTT entrantes (pH y Temperatura activos; legado opcional en 0.0)."""
 
     model_config = ConfigDict(extra="ignore")
 
     device_id: str | None = None
     ph: Any
     temperatura_c: Any
-    tds_ppm: Any
-    ec_ppm: Any
-    salinidad_ppm: Any
+    tds_ppm: Any = 0.0
+    ec_ppm: Any = 0.0
+    salinidad_ppm: Any = 0.0
     actuador_estado: bool
     modo_operacion: Literal["AUTO", "MANUAL"]
     timestamp_dispositivo: datetime | None = None
@@ -49,16 +49,22 @@ class TelemetryPayloadIn(BaseModel):
     @field_validator("tds_ppm")
     @classmethod
     def check_tds(cls, v: Any) -> float:
+        if v is None:
+            return 0.0
         return _validate_strict_finite_number(v, "tds_ppm", *PHYSICAL_LIMITS["tds"])
 
     @field_validator("ec_ppm")
     @classmethod
     def check_ec(cls, v: Any) -> float:
+        if v is None:
+            return 0.0
         return _validate_strict_finite_number(v, "ec_ppm", *PHYSICAL_LIMITS["ec"])
 
     @field_validator("salinidad_ppm")
     @classmethod
     def check_sal(cls, v: Any) -> float:
+        if v is None:
+            return 0.0
         return _validate_strict_finite_number(v, "salinidad_ppm", *PHYSICAL_LIMITS["salinidad"])
 
     @field_validator("actuador_estado", mode="before")
@@ -95,9 +101,9 @@ class ControlCommandRequest(BaseModel):
 
 
 class ThresholdUpdateRequest(BaseModel):
-    """Actualización de umbrales óptimos para un parámetro acuícola."""
+    """Actualización de umbrales óptimos para pH o Temperatura."""
 
-    parametro: Literal["ph", "temperatura", "tds", "ec", "salinidad"]
+    parametro: Literal["ph", "temperatura"]
     min_optimo: float
     max_optimo: float
 
@@ -117,6 +123,25 @@ class ThresholdUpdateRequest(BaseModel):
 
 class AlertActionRequest(BaseModel):
     estado: Literal["RECONOCIDA", "RESUELTA"]
+
+
+class BulkAlertActionRequest(BaseModel):
+    estado: Literal["RECONOCIDA", "RESUELTA"]
+
+
+class SimulateScenarioRequest(BaseModel):
+    escenario: Literal[
+        "acidez_critica",
+        "alcalinidad_alta",
+        "estres_termico",
+        "frio_extremo",
+        "sonda_congelada",
+        "salto_abrupto",
+        "trama_corrupta",
+        "silencio_sin_datos",
+        "desconexion_offline",
+        "normalizar",
+    ]
 
 
 class ThresholdOut(BaseModel):
@@ -221,6 +246,23 @@ class RejectedMessageOut(BaseModel):
     recibido_en: datetime
 
 
+class DeterministicDiagnosisOut(BaseModel):
+    nivel: Literal["OPTIMO", "ADVERTENCIA", "CRITICO"]
+    resumen: str
+    recomendaciones: list[str] = Field(default_factory=list)
+    reglas_activadas: list[str] = Field(default_factory=list)
+
+
+class CorrelationOut(BaseModel):
+    par: str
+    pearson_r: float
+    fuerza: str
+    direccion: str
+    muestras: int
+    interpretacion: str
+    puntos: list[dict[str, float]] = Field(default_factory=list)
+
+
 class ParameterStats(BaseModel):
     parametro: str
     unidad: str
@@ -246,5 +288,8 @@ class AnalyticsSummaryOut(BaseModel):
     lecturas_sospechosas: int
     indice_salud_pct: float
     uptime_pct: float
+    pearson_temp_ph: float
     parametros: list[ParameterStats]
+    correlaciones: list[CorrelationOut] = Field(default_factory=list)
+    diagnostico: DeterministicDiagnosisOut
     violaciones_por_franja: dict[str, int]

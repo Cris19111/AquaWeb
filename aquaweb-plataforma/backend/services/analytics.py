@@ -1,9 +1,10 @@
-"""Analítica descriptiva y estadística para AquaWeb IoT (estrictamente sin IA/ML)."""
+"""Analítica descriptiva, correlación de Pearson y diagnóstico determinístico (sin IA/ML)."""
 
 from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime, timezone
+import math
 import statistics
 from typing import Any
 
@@ -11,7 +12,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.models import Dispositivo, EventoComunicacion, LecturaTelemetria, UmbralParametro
-from backend.schemas import AnalyticsSummaryOut, ParameterStats
+from backend.schemas import (
+    AnalyticsSummaryOut,
+    CorrelationOut,
+    DeterministicDiagnosisOut,
+    ParameterStats,
+)
 from backend.services.telemetry_processor import PARAM_FIELD_MAP
 
 
@@ -27,6 +33,132 @@ def _time_slot(dt: datetime) -> str:
     if 12 <= hour < 18:
         return "tarde"
     return "noche"
+
+
+def _pearson_r(xs: list[float], ys: list[float]) -> float:
+    """Calcula el coeficiente de correlación lineal r de Pearson de forma determinística."""
+    if len(xs) < 2 or len(xs) != len(ys):
+        return 0.0
+    mx = sum(xs) / len(xs)
+    my = sum(ys) / len(ys)
+    num = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    den = math.sqrt(sum((x - mx) ** 2 for x in xs) * sum((y - my) ** 2 for y in ys))
+    return 0.0 if den <= 1e-9 else round(max(-1.0, min(1.0, num / den)), 4)
+
+
+def _classify_pearson(r: float) -> tuple[str, str, str]:
+    ar = abs(r)
+    if ar >= 0.7:
+        fuerza = "Fuerte"
+    elif ar >= 0.4:
+        fuerza = "Moderada"
+    elif ar >= 0.2:
+        fuerza = "Débil"
+    else:
+        fuerza = "Muy débil"
+
+    if r > 0.05:
+        direccion = "Positiva"
+        interp = (
+            "Al aumentar la temperatura superficial suele elevarse el pH por mayor actividad "
+            "fotosintética diurna del fitoplancton."
+        )
+    elif r < -0.05:
+        direccion = "Negativa"
+        interp = (
+            "Relación inversa observada: descensos de pH coinciden con mayor temperatura "
+            "o demanda respiratoria nocturna."
+        )
+    else:
+        direccion = "Neutra"
+        interp = "No se aprecia dependencia lineal marcada entre Temperatura y pH en la ventana."
+    return fuerza, direccion, interp
+
+
+def compute_deterministic_diagnosis(
+    ph: float | None,
+    temp: float | None,
+    umbrales: dict[str, UmbralParametro],
+) -> DeterministicDiagnosisOut:
+    """Genera diagnóstico biológico determinístico para Litopenaeus vannamei."""
+    if ph is None or temp is None:
+        return DeterministicDiagnosisOut(
+            nivel="ADVERTENCIA",
+            resumen="Sin lecturas recientes suficientes para emitir diagnóstico del estanque.",
+            recomendaciones=["Verificar conexión del nodo AITRIP ESP32 y publicación en .../telemetria."],
+            reglas_activadas=["SIN_LECTURAS"],
+        )
+
+    u_ph = umbrales.get("ph")
+    u_temp = umbrales.get("temperatura")
+    ph_min = float(u_ph.min_optimo) if u_ph else 6.5
+    ph_max = float(u_ph.max_optimo) if u_ph else 9.5
+    t_min = float(u_temp.min_optimo) if u_temp else 20.0
+    t_max = float(u_temp.max_optimo) if u_temp else 30.0
+
+    reglas: list[str] = []
+    recomendaciones: list[str] = []
+    nivel: str = "OPTIMO"
+
+    def _escalate(target: str) -> None:
+        nonlocal nivel
+        if target == "CRITICO" or (target == "ADVERTENCIA" and nivel == "OPTIMO"):
+            nivel = target
+
+    ph_span = max(ph_max - ph_min, 0.1)
+    t_span = max(t_max - t_min, 0.1)
+
+    if ph < ph_min:
+        sev = "CRITICO" if (ph_min - ph) >= 0.15 * ph_span else "ADVERTENCIA"
+        _escalate(sev)
+        reglas.append(f"ACIDEZ_PH ({ph:.2f} < {ph_min:.2f})")
+        recomendaciones.append(
+            "Acidificación detectada: activar aireación/recirculación y dosificar cal agrícola o bicarbonato para estabilizar alcalinidad."
+        )
+    elif ph > ph_max:
+        sev = "CRITICO" if (ph - ph_max) >= 0.15 * ph_span else "ADVERTENCIA"
+        _escalate(sev)
+        reglas.append(f"ALCALINIZACION_NH3 ({ph:.2f} > {ph_max:.2f})")
+        recomendaciones.append(
+            "Alcalinización fotosintética: riesgo elevado de amonio no ionizado (NH3) tóxico; ejecutar recambio parcial de agua."
+        )
+
+    if temp > t_max:
+        sev = "CRITICO" if (temp - t_max) >= 0.15 * t_span else "ADVERTENCIA"
+        _escalate(sev)
+        reglas.append(f"ESTRES_TERMICO ({temp:.2f} > {t_max:.2f} °C)")
+        recomendaciones.append(
+            "Estrés térmico superficial: mantener bomba/aireador activo para oxigenación y reducir ración de alimento en pico solar."
+        )
+    elif temp < t_min:
+        sev = "CRITICO" if (t_min - temp) >= 0.15 * t_span else "ADVERTENCIA"
+        _escalate(sev)
+        reglas.append(f"HIPOTERMIA_METABOLICA ({temp:.2f} < {t_min:.2f} °C)")
+        recomendaciones.append(
+            "Descenso térmico: el metabolismo de L. vannamei disminuye; ajustar tasa de alimentación para evitar acumulación orgánica."
+        )
+
+    if not reglas:
+        reglas.append("RANGO_OPTIMO_ESTABLE")
+        resumen = (
+            f"Estanque estable en rango óptimo para L. vannamei "
+            f"(pH {ph:.2f} [{ph_min:.1f}–{ph_max:.1f}], Temp {temp:.2f} °C [{t_min:.1f}–{t_max:.1f}])."
+        )
+        recomendaciones.append(
+            "Mantener monitoreo continuo cada 5 s y verificación periódica con buffers DuvinDD (4.00 / 6.86 / 9.18)."
+        )
+    else:
+        resumen = (
+            f"Condición {nivel}: {', '.join(reglas)}. "
+            f"Lectura actual pH={ph:.2f} y Temp={temp:.2f} °C."
+        )
+
+    return DeterministicDiagnosisOut(
+        nivel=nivel,  # type: ignore[arg-type]
+        resumen=resumen,
+        recomendaciones=recomendaciones,
+        reglas_activadas=reglas,
+    )
 
 
 def _build_histogram(values: list[float], bins: int = 8) -> list[dict[str, Any]]:
@@ -75,7 +207,6 @@ def compute_uptime_pct(
     start_utc = _as_utc(start_dt)
     end_utc = _as_utc(end_dt)
 
-    # Estado inicial al principio de la ventana
     current_state = ordered[0].estado_anterior if _as_utc(ordered[0].registrado_en) > start_utc else ordered[0].estado_nuevo
     if current_state == "INICIAL":
         current_state = ordered[0].estado_nuevo
@@ -142,9 +273,9 @@ def aggregate_readings(
                 "dispositivo_id": group[-1].dispositivo_id,
                 "ph": round(sum(float(x.ph) for x in group) / n, 2),
                 "temperatura_c": round(sum(float(x.temperatura_c) for x in group) / n, 2),
-                "tds_ppm": round(sum(float(x.tds_ppm) for x in group) / n, 2),
-                "ec_ppm": round(sum(float(x.ec_ppm) for x in group) / n, 2),
-                "salinidad_ppm": round(sum(float(x.salinidad_ppm) for x in group) / n, 2),
+                "tds_ppm": 0.0,
+                "ec_ppm": 0.0,
+                "salinidad_ppm": 0.0,
                 "actuador_estado": any(x.actuador_estado for x in group),
                 "modo_operacion": group[-1].modo_operacion,
                 "calidad_dato": "SOSPECHOSA" if any(x.calidad_dato == "SOSPECHOSA" for x in group) else "VALIDA",
@@ -161,7 +292,7 @@ def compute_descriptive_analytics(
     start_dt: datetime,
     end_dt: datetime,
 ) -> AnalyticsSummaryOut:
-    """Genera resumen estadístico, índice de salud, franjas de violación e histogramas."""
+    """Genera resumen estadístico, correlación de Pearson, diagnóstico e histogramas."""
     readings = list(
         db.scalars(
             select(LecturaTelemetria)
@@ -195,9 +326,9 @@ def compute_descriptive_analytics(
 
     for param, field_name in PARAM_FIELD_MAP.items():
         u = umbrales.get(param)
-        min_opt = float(u.min_optimo) if u else 0.0
-        max_opt = float(u.max_optimo) if u else 100.0
-        unidad = u.unidad if u else ""
+        min_opt = float(u.min_optimo) if u else (6.5 if param == "ph" else 20.0)
+        max_opt = float(u.max_optimo) if u else (9.5 if param == "ph" else 30.0)
+        unidad = u.unidad if u else ("pH" if param == "ph" else "°C")
         values = [float(getattr(r, field_name)) for r in readings]
 
         if not values:
@@ -265,6 +396,34 @@ def compute_descriptive_analytics(
     )
     uptime = compute_uptime_pct(events, device, start_dt, end_dt)
 
+    temps = [float(r.temperatura_c) for r in readings]
+    phs = [float(r.ph) for r in readings]
+    r_val = _pearson_r(temps, phs)
+    fuerza, direccion, interp = _classify_pearson(r_val)
+    step = max(1, len(readings) // 180)
+    scatter_points = [
+        {"temperatura_c": round(float(r.temperatura_c), 2), "ph": round(float(r.ph), 2)}
+        for r in readings[::step]
+    ]
+    correlaciones = [
+        CorrelationOut(
+            par="Temperatura (°C) vs. pH",
+            pearson_r=r_val,
+            fuerza=fuerza,
+            direccion=direccion,
+            muestras=len(readings),
+            interpretacion=interp,
+            puntos=scatter_points,
+        )
+    ]
+
+    last_reading = readings[-1] if readings else None
+    diagnostico = compute_deterministic_diagnosis(
+        float(last_reading.ph) if last_reading else None,
+        float(last_reading.temperatura_c) if last_reading else None,
+        umbrales,
+    )
+
     return AnalyticsSummaryOut(
         rango_inicio=start_dt,
         rango_fin=end_dt,
@@ -273,6 +432,9 @@ def compute_descriptive_analytics(
         lecturas_sospechosas=sospechosas,
         indice_salud_pct=indice_salud,
         uptime_pct=uptime,
+        pearson_temp_ph=r_val,
         parametros=param_stats,
+        correlaciones=correlaciones,
+        diagnostico=diagnostico,
         violaciones_por_franja=violaciones_franja,
     )

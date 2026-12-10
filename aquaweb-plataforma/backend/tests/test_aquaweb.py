@@ -1,4 +1,4 @@
-"""Suite de pruebas automatizadas para AquaWeb IoT (pytest)."""
+"""Suite de pruebas automatizadas para AquaWeb IoT (8 pruebas pytest)."""
 
 from __future__ import annotations
 
@@ -15,7 +15,9 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from backend.config import settings
+import backend.database as db_mod
 from backend.database import Base, get_db
+import backend.main as main_mod
 from backend.main import app
 from backend.models import (
     Alerta,
@@ -27,7 +29,11 @@ from backend.models import (
 )
 from backend.services.buffer import LocalTelemetryBuffer
 from backend.services.connectivity_monitor import ConnectivityMonitor
-from backend.services.telemetry_processor import TelemetryProcessor, ensure_default_entities
+from backend.services.telemetry_processor import (
+    TelemetryProcessor,
+    ensure_default_entities,
+    seed_demo_history_if_empty,
+)
 
 
 @pytest.fixture()
@@ -45,7 +51,7 @@ def test_session_factory() -> Generator[sessionmaker, None, None]:
 
 
 @pytest.fixture()
-def api_client(test_session_factory: sessionmaker) -> Generator[TestClient, None, None]:
+def api_client(test_session_factory: sessionmaker, tmp_path: Path) -> Generator[TestClient, None, None]:
     def _override_get_db() -> Generator[Session, None, None]:
         db = test_session_factory()
         try:
@@ -60,14 +66,33 @@ def api_client(test_session_factory: sessionmaker) -> Generator[TestClient, None
         dev.ultimo_latido = datetime.now(timezone.utc)
         db.commit()
 
-    # Evitar conectar al broker MQTT externo durante pruebas unitarias
     prev_mqtt = settings.mqtt_enabled
+    prev_db_url = settings.database_url
+    prev_engine = db_mod.engine
+    prev_bind = db_mod.SessionLocal.kw.get("bind")
+    prev_engine_name = db_mod._active_db_engine_name
+    prev_proc_sf = main_mod.telemetry_processor.session_factory
+    prev_mon_sf = main_mod.connectivity_monitor.session_factory
+
     settings.mqtt_enabled = False
+    settings.database_url = f"sqlite:///{(tmp_path / 'api_lifespan.db').as_posix()}"
+    main_mod.telemetry_processor.session_factory = test_session_factory
+    main_mod.connectivity_monitor.session_factory = test_session_factory
+
     try:
         with TestClient(app) as client:
+            main_mod.telemetry_processor.session_factory = test_session_factory
+            main_mod.connectivity_monitor.session_factory = test_session_factory
             yield client
     finally:
         settings.mqtt_enabled = prev_mqtt
+        settings.database_url = prev_db_url
+        db_mod.engine = prev_engine
+        if prev_bind is not None:
+            db_mod.SessionLocal.configure(bind=prev_bind)
+        db_mod._active_db_engine_name = prev_engine_name
+        main_mod.telemetry_processor.session_factory = prev_proc_sf
+        main_mod.connectivity_monitor.session_factory = prev_mon_sf
         app.dependency_overrides.clear()
 
 
@@ -76,9 +101,6 @@ def _valid_payload(**overrides) -> bytes:
         "device_id": "estanque-01",
         "ph": 7.85,
         "temperatura_c": 26.5,
-        "tds_ppm": 9800.0,
-        "ec_ppm": 20500.0,
-        "salinidad_ppm": 13400.0,
         "actuador_estado": False,
         "modo_operacion": "AUTO",
     }
@@ -101,7 +123,7 @@ def test_telemetry_validation_valid_and_rejected(test_session_factory: sessionma
     invalid_cases = [
         b"",
         b"{ph: 7.5, roto",
-        b'{"ph": NaN, "temperatura_c": 26, "tds_ppm": 5000, "ec_ppm": 12000, "salinidad_ppm": 8000, "actuador_estado": false, "modo_operacion": "AUTO"}',
+        b'{"ph": NaN, "temperatura_c": 26, "actuador_estado": false, "modo_operacion": "AUTO"}',
         _valid_payload(ph=-2.0),
         _valid_payload(ph=19.0),
         _valid_payload(temperatura_c=200.0),
@@ -127,7 +149,6 @@ def test_frozen_sensor_abrupt_jump_and_alert_hysteresis(test_session_factory: se
     topic = "utp/ds8/grupo/aquaweb/estanque-01/telemetria"
     t0 = datetime(2026, 11, 25, 10, 0, 0, tzinfo=timezone.utc)
 
-    # 3 lecturas idénticas con pH alto (10.2 > 9.5) -> 1 sola alerta de pH + alerta sensor_congelado
     for i in range(3):
         res = proc.process_raw_telemetry(
             topic,
@@ -146,7 +167,6 @@ def test_frozen_sensor_abrupt_jump_and_alert_hysteresis(test_session_factory: se
         assert ph_alerts[0].estado == "ACTIVA"
         assert len(frozen_alerts) == 1
 
-    # Salto abrupto de pH (> 2.5 unidades en 5 s: de 10.2 a 7.2 = Δ3.0) -> SOSPECHOSA
     res_jump = proc.process_raw_telemetry(
         topic,
         _valid_payload(ph=7.2, temperatura_c=27.1),
@@ -155,7 +175,6 @@ def test_frozen_sensor_abrupt_jump_and_alert_hysteresis(test_session_factory: se
     )
     assert res_jump["calidad_dato"] == "SOSPECHOSA"
 
-    # Segundo ciclo estable dentro de rango óptimo -> resuelve automáticamente la alerta de pH
     proc.process_raw_telemetry(
         topic,
         _valid_payload(ph=7.3, temperatura_c=27.2),
@@ -192,7 +211,6 @@ def test_postgres_outage_buffer_and_drain(test_session_factory: sessionmaker, tm
     assert buf_file.exists()
     assert buf.pending_count() == 2
 
-    # Base de datos recuperada -> drenar en lote
     proc_up = TelemetryProcessor(test_session_factory, buf)
     drained = proc_up.drain_buffer()
     assert drained == 2
@@ -213,11 +231,9 @@ def test_connectivity_transitions_and_command_expiration(test_session_factory: s
     monitor = ConnectivityMonitor(test_session_factory, silence_multiplier=3, command_timeout_seg=15)
     t0 = datetime(2026, 11, 25, 12, 0, 0, tzinfo=timezone.utc)
 
-    # ONLINE (repetido 2 veces -> solo 1 evento)
     monitor.handle_status_message("estanque-01", b"ONLINE", retain=False, now=t0)
     monitor.handle_status_message("estanque-01", b"ONLINE", retain=False, now=t0 + timedelta(seconds=2))
 
-    # Crear orden pendiente para validar expiración por timeout
     with test_session_factory() as db:
         dev = db.scalar(select(Dispositivo).where(Dispositivo.client_id_mqtt == "estanque-01"))
         assert dev is not None
@@ -234,12 +250,10 @@ def test_connectivity_transitions_and_command_expiration(test_session_factory: s
         )
         db.commit()
 
-    # Después de 18 s desde t0 (16 s desde el último ONLINE >= 3*5s silencio y >= 15s timeout orden)
     summary = monitor.evaluate_cycle(now=t0 + timedelta(seconds=18))
     assert summary["marked_silent"] == 1
     assert summary["expired_commands"] == 1
 
-    # LWT OFFLINE
     monitor.handle_status_message("estanque-01", b"OFFLINE", retain=True, now=t0 + timedelta(seconds=25))
 
     with test_session_factory() as db:
@@ -254,42 +268,44 @@ def test_connectivity_transitions_and_command_expiration(test_session_factory: s
 # 5. Endpoints FastAPI: REST, seguridad X-API-Key (401) y validación (422)
 # ---------------------------------------------------------------------------
 def test_fastapi_endpoints_auth_and_validation(api_client: TestClient, test_session_factory: sessionmaker):
-    # Health y overview accesibles
-    assert api_client.get("/api/health").status_code == 200
+    health = api_client.get("/api/health")
+    assert health.status_code == 200
+    assert "db_engine" in health.json()
+
     ov = api_client.get("/api/overview")
     assert ov.status_code == 200
     assert ov.json()["dispositivo"]["client_id_mqtt"] == "estanque-01"
+    assert len(ov.json()["umbrales"]) == 2
 
-    # Sin X-API-Key -> 401
-    r_no_key = api_client.post("/api/commands", json={"modo": "MANUAL", "actuador": True})
-    assert r_no_key.status_code == 401
-
-    r_bad_key = api_client.put(
-        "/api/thresholds",
-        headers={"X-API-Key": "wrong-key"},
-        json={"parametro": "ph", "min_optimo": 6.8, "max_optimo": 9.0},
+    assert api_client.post("/api/commands", json={"modo": "MANUAL", "actuador": True}).status_code == 401
+    assert (
+        api_client.put(
+            "/api/thresholds",
+            headers={"X-API-Key": "wrong-key"},
+            json={"parametro": "ph", "min_optimo": 6.8, "max_optimo": 9.0},
+        ).status_code
+        == 401
     )
-    assert r_bad_key.status_code == 401
 
     headers = {"X-API-Key": settings.api_key}
 
-    # Umbrales inválidos: min >= max -> 422
-    r_inv_range = api_client.put(
-        "/api/thresholds",
-        headers=headers,
-        json={"parametro": "ph", "min_optimo": 9.5, "max_optimo": 6.5},
+    assert (
+        api_client.put(
+            "/api/thresholds",
+            headers=headers,
+            json={"parametro": "ph", "min_optimo": 9.5, "max_optimo": 6.5},
+        ).status_code
+        == 422
     )
-    assert r_inv_range.status_code == 422
-
-    # Umbral fuera de rango físico -> 422
-    r_inv_phys = api_client.put(
-        "/api/thresholds",
-        headers=headers,
-        json={"parametro": "ph", "min_optimo": 6.5, "max_optimo": 18.0},
+    assert (
+        api_client.put(
+            "/api/thresholds",
+            headers=headers,
+            json={"parametro": "ph", "min_optimo": 6.5, "max_optimo": 18.0},
+        ).status_code
+        == 422
     )
-    assert r_inv_phys.status_code == 422
 
-    # Umbral válido -> 200
     r_ok_thr = api_client.put(
         "/api/thresholds",
         headers=headers,
@@ -298,7 +314,6 @@ def test_fastapi_endpoints_auth_and_validation(api_client: TestClient, test_sess
     assert r_ok_thr.status_code == 200
     assert r_ok_thr.json()["min_optimo"] == 6.8
 
-    # Orden válida con dispositivo ONLINE -> 201
     r_cmd = api_client.post(
         "/api/commands",
         headers=headers,
@@ -307,7 +322,6 @@ def test_fastapi_endpoints_auth_and_validation(api_client: TestClient, test_sess
     assert r_cmd.status_code == 201
     assert r_cmd.json()["estado"] == "ENVIADA"
 
-    # Marcar dispositivo OFFLINE -> orden debe rechazarse con HTTP 422
     with test_session_factory() as db:
         dev = db.scalar(select(Dispositivo))
         assert dev is not None
@@ -321,7 +335,99 @@ def test_fastapi_endpoints_auth_and_validation(api_client: TestClient, test_sess
     )
     assert r_cmd_off.status_code == 422
 
-    # Analítica y calidad de datos
     assert api_client.get("/api/analytics?range=7d").status_code == 200
     assert api_client.get("/api/data-quality").status_code == 200
     assert api_client.get("/api/connectivity/events").status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# 6. Escenarios de laboratorio, correlaciones Pearson, diagnóstico y bulk alerts
+# ---------------------------------------------------------------------------
+def test_laboratory_scenarios_diagnosis_correlations_and_bulk_alerts(
+    api_client: TestClient,
+    test_session_factory: sessionmaker,
+):
+    headers = {"X-API-Key": settings.api_key}
+
+    # Sin X-API-Key -> 401
+    assert api_client.post("/api/simulate/scenario", json={"escenario": "acidez_critica"}).status_code == 401
+    assert api_client.post("/api/alerts/bulk", json={"estado": "RECONOCIDA"}).status_code == 401
+
+    # Inyectar acidez crítica y estrés térmico vía Laboratorio
+    r_acid = api_client.post("/api/simulate/scenario", headers=headers, json={"escenario": "acidez_critica"})
+    assert r_acid.status_code == 200
+
+    r_heat = api_client.post("/api/simulate/scenario", headers=headers, json={"escenario": "estres_termico"})
+    assert r_heat.status_code == 200
+
+    r_bad = api_client.post("/api/simulate/scenario", headers=headers, json={"escenario": "trama_corrupta"})
+    assert r_bad.status_code == 200
+    assert r_bad.json()["resultado"]["status"] == "rejected"
+
+    ov = api_client.get("/api/overview").json()
+    assert ov["diagnostico"]["nivel"] in ("ADVERTENCIA", "CRITICO")
+    assert ov["alertas_activas"] >= 1
+
+    an = api_client.get("/api/analytics?range=7d").json()
+    assert "pearson_temp_ph" in an
+    assert len(an["correlaciones"]) == 1
+    assert an["diagnostico"]["nivel"] in ("OPTIMO", "ADVERTENCIA", "CRITICO")
+
+    # Acción masiva de alertas
+    r_bulk_rec = api_client.post("/api/alerts/bulk", headers=headers, json={"estado": "RECONOCIDA"})
+    assert r_bulk_rec.status_code == 200
+    assert r_bulk_rec.json()["updated"] >= 1
+
+    r_bulk_res = api_client.post("/api/alerts/bulk", headers=headers, json={"estado": "RESUELTA"})
+    assert r_bulk_res.status_code == 200
+    assert r_bulk_res.json()["updated"] >= 1
+
+    alerts_after = api_client.get("/api/alerts").json()
+    assert all(a["estado"] == "RESUELTA" for a in alerts_after)
+
+
+# ---------------------------------------------------------------------------
+# 7. Semilla determinística idempotente de 7 días (168 lecturas)
+# ---------------------------------------------------------------------------
+def test_seed_demo_history_idempotent(test_session_factory: sessionmaker):
+    with test_session_factory() as db:
+        first = seed_demo_history_if_empty(db, "estanque-01")
+        db.commit()
+        assert first["seeded_readings"] == 168
+
+        second = seed_demo_history_if_empty(db, "estanque-01")
+        db.commit()
+        assert second["seeded_readings"] == 0
+
+        total = len(list(db.scalars(select(LecturaTelemetria))))
+        assert total == 168
+
+
+# ---------------------------------------------------------------------------
+# 8. Activación automática de SQLite fallback cuando PostgreSQL no responde
+# ---------------------------------------------------------------------------
+def test_sqlite_fallback_engine_activation(tmp_path: Path):
+    prev_engine = db_mod.engine
+    prev_bind = db_mod.SessionLocal.kw.get("bind")
+    prev_name = db_mod._active_db_engine_name
+    prev_sqlite_path = settings.sqlite_fallback_path
+    prev_allow = settings.allow_sqlite_fallback
+    prev_timeout = settings.db_connect_timeout_seg
+
+    settings.sqlite_fallback_path = str(tmp_path / "fallback_test.db")
+    settings.allow_sqlite_fallback = True
+    settings.db_connect_timeout_seg = 1
+
+    try:
+        eng, _, name = db_mod.init_active_engine("postgresql+psycopg://bad:bad@127.0.0.1:59999/nope")
+        assert name == "sqlite_fallback"
+        assert db_mod.check_db_connection(eng) is True
+        eng.dispose()
+    finally:
+        settings.sqlite_fallback_path = prev_sqlite_path
+        settings.allow_sqlite_fallback = prev_allow
+        settings.db_connect_timeout_seg = prev_timeout
+        db_mod.engine = prev_engine
+        if prev_bind is not None:
+            db_mod.SessionLocal.configure(bind=prev_bind)
+        db_mod._active_db_engine_name = prev_name
