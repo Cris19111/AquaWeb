@@ -39,6 +39,8 @@ export default function App() {
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
+  const [wsReconnectEpoch, setWsReconnectEpoch] = useState(0);
+  const [reconnecting, setReconnecting] = useState(false);
   const [liveTick, setLiveTick] = useState(0);
   const fetchEpochRef = useRef(0);
 
@@ -132,7 +134,28 @@ export default function App() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [config.apiUrl, session?.access_token, refreshOverview]);
+  }, [config.apiUrl, session?.access_token, refreshOverview, wsReconnectEpoch]);
+
+  const handleForceReconnect = useCallback(async () => {
+    if (!canLoadDashboard) return;
+    const epoch = fetchEpochRef.current;
+    setReconnecting(true);
+    setConnectionError(null);
+    setWsReconnectEpoch((prev) => prev + 1);
+    try {
+      const data = await fetchOverview(config);
+      if (epoch !== fetchEpochRef.current) return;
+      setOverview(data);
+      setLiveTick((t) => t + 1);
+    } catch (err) {
+      if (epoch !== fetchEpochRef.current) return;
+      setConnectionError(
+        err instanceof Error ? err.message : "No se pudo conectar con el servidor."
+      );
+    } finally {
+      setReconnecting(false);
+    }
+  }, [canLoadDashboard, config]);
 
   const handleSaveConfig = (next: ServerConfig) => {
     saveServerConfig(next);
@@ -217,6 +240,17 @@ export default function App() {
                 {statusLabel}
               </span>
 
+              <button
+                type="button"
+                onClick={handleForceReconnect}
+                disabled={reconnecting}
+                className="inline-flex items-center gap-1.5 rounded-full border border-cyan-400/40 bg-sky-600 px-3 py-1 font-semibold text-white transition hover:bg-sky-500 disabled:opacity-60"
+                title="Forzar reconexión HTTP y WebSocket con el servidor FastAPI"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${reconnecting ? "animate-spin" : ""}`} />
+                {reconnecting ? "Conectando..." : "Reconectar"}
+              </button>
+
               <span className="rounded-full bg-white/10 px-3 py-1 font-semibold text-sky-100">
                 Modo: {overview?.dispositivo.modo_operacion === "MANUAL" ? "Manual" : "Automático"}
               </span>
@@ -274,10 +308,11 @@ export default function App() {
                 No se pudo conectar con el servidor ({connectionError}). Si el servicio estaba en reposo, espera unos segundos y pulsa Reintentar.
               </span>
               <button
-                onClick={refreshOverview}
-                className="inline-flex items-center gap-1 rounded-lg bg-indigo-700 px-2.5 py-1 font-semibold text-white hover:bg-indigo-800"
+                onClick={handleForceReconnect}
+                disabled={reconnecting}
+                className="inline-flex items-center gap-1 rounded-lg bg-indigo-700 px-2.5 py-1 font-semibold text-white hover:bg-indigo-800 disabled:opacity-60"
               >
-                <RefreshCw className="h-3 w-3" /> Reintentar
+                <RefreshCw className={`h-3 w-3 ${reconnecting ? "animate-spin" : ""}`} /> Reintentar
               </button>
             </div>
           </div>
@@ -335,6 +370,8 @@ export default function App() {
                   wsConnected={wsConnected}
                   onSaveConfig={handleSaveConfig}
                   onRefresh={refreshOverview}
+                  onForceReconnect={handleForceReconnect}
+                  reconnecting={reconnecting}
                   liveTick={liveTick}
                 />
               }

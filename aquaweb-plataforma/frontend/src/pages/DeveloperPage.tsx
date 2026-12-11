@@ -48,6 +48,8 @@ interface Props {
   wsConnected: boolean;
   onSaveConfig: (next: ServerConfig) => void;
   onRefresh: () => void;
+  onForceReconnect?: () => void;
+  reconnecting?: boolean;
   liveTick?: number;
 }
 
@@ -114,6 +116,8 @@ export function DeveloperPage({
   wsConnected,
   onSaveConfig,
   onRefresh,
+  onForceReconnect,
+  reconnecting = false,
   liveTick = 0,
 }: Props) {
   const [auditTab, setAuditTab] = useState<"conectividad" | "calidad" | "ordenes" | "analitica">(
@@ -488,13 +492,24 @@ export function DeveloperPage({
               <Server className="h-5 w-5 text-sky-600" />
               <h3 className="text-base font-bold text-slate-900">Conexión FastAPI &amp; Salud</h3>
             </div>
-            <button
-              type="button"
-              onClick={handleCheckHealth}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              <RefreshCw className="h-3 w-3" /> Probar /api/health
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={onForceReconnect ?? onRefresh}
+                disabled={reconnecting}
+                className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3 w-3 ${reconnecting ? "animate-spin" : ""}`} />
+                {reconnecting ? "Reconectando..." : "Forzar Reconexión"}
+              </button>
+              <button
+                type="button"
+                onClick={handleCheckHealth}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <RefreshCw className="h-3 w-3" /> Probar /api/health
+              </button>
+            </div>
           </div>
 
           <form onSubmit={handleSaveServer} className="space-y-3">
