@@ -129,6 +129,16 @@ class SimulateScenarioRequest(BaseModel):
     ]
 
 
+class CustomTelemetrySimulateRequest(BaseModel):
+    """Inyección manual de lecturas personalizadas (pH, Temperatura y Oxígeno Disuelto)."""
+
+    ph: float = Field(ge=0.0, le=14.0)
+    temperatura_c: float = Field(ge=-5.0, le=60.0)
+    oxigeno_mg_l: float = Field(ge=0.0, le=20.0)
+    modo_operacion: Literal["AUTO", "MANUAL"] | None = None
+    actuador_estado: bool | None = None
+
+
 class ThresholdOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

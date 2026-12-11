@@ -602,3 +602,54 @@ def test_simulated_email_verification_register_endpoint(
     assert data["email"] == "nuevo@aquaweb.test"
     assert data["verification_mode"] == "simulated_supabase_otp"
     assert data["simulated_otp"] == "654321"
+
+
+# ---------------------------------------------------------------------------
+# 14. Inyección manual de variables (POST /api/simulate/custom) y aireación AUTO
+# ---------------------------------------------------------------------------
+def test_custom_telemetry_simulation_triggers_aerator_and_alerts(api_client: TestClient):
+    headers = {"X-API-Key": settings.api_key}
+
+    assert (
+        api_client.post(
+            "/api/simulate/custom",
+            json={"ph": 7.5, "temperatura_c": 27.0, "oxigeno_mg_l": 3.4},
+        ).status_code
+        == 401
+    )
+
+    # Oxígeno bajo -> activa bomba aireadora en AUTO y crea alerta
+    res_low_do = api_client.post(
+        "/api/simulate/custom",
+        headers=headers,
+        json={"ph": 7.5, "temperatura_c": 27.0, "oxigeno_mg_l": 3.4},
+    )
+    assert res_low_do.status_code == 200
+    low_body = res_low_do.json()
+    assert low_body["actuador_estado"] is True
+    assert low_body["oxigeno_mg_l"] == 3.4
+    assert low_body["alertas_activas"] >= 1
+
+    ov1 = api_client.get("/api/overview").json()
+    assert ov1["ultima_lectura"]["oxigeno_mg_l"] == 3.4
+    assert ov1["dispositivo"]["actuador_activo"] is True
+
+    # pH y Temp fuera de rango con DO óptimo -> bomba OFF en AUTO, pero sí alertas pH/Temp
+    res_ph_temp = api_client.post(
+        "/api/simulate/custom",
+        headers=headers,
+        json={"ph": 5.4, "temperatura_c": 33.5, "oxigeno_mg_l": 6.8},
+    )
+    assert res_ph_temp.status_code == 200
+    pt_body = res_ph_temp.json()
+    assert pt_body["actuador_estado"] is False
+    assert pt_body["diagnostico"]["nivel"] == "CRITICO"
+
+    # Valores normales persistidos
+    res_norm = api_client.post(
+        "/api/simulate/custom",
+        headers=headers,
+        json={"ph": 7.8, "temperatura_c": 26.5, "oxigeno_mg_l": 7.2},
+    )
+    assert res_norm.status_code == 200
+    assert res_norm.json()["oxigeno_mg_l"] == 7.2

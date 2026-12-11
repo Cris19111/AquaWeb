@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   ArrowLeft,
@@ -10,8 +10,10 @@ import {
   FlaskConical,
   RefreshCw,
   RotateCcw,
+  Send,
   Server,
   ShieldCheck,
+  Sliders,
   Terminal,
   Wifi,
 } from "lucide-react";
@@ -22,8 +24,10 @@ import {
   fetchConnectivity,
   fetchDataQuality,
   fetchHealthApi,
+  injectCustomTelemetryApi,
   runLaboratoryScenarioApi,
 } from "../lib/api";
+import type { CustomTelemetryResponse } from "../lib/api";
 import { PARAM_META, WOKWI_PROJECT_URL } from "../lib/constants";
 import { exportDataJSON, exportRejectedCSV } from "../lib/exportUtils";
 import type {
@@ -131,6 +135,23 @@ export function DeveloperPage({
   const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
+  const [simPh, setSimPh] = useState<string>("7.60");
+  const [simTemp, setSimTemp] = useState<string>("26.8");
+  const [simDo, setSimDo] = useState<string>("7.00");
+  const [autoSendOnRelease, setAutoSendOnRelease] = useState(false);
+  const [simSending, setSimSending] = useState(false);
+  const [simReaction, setSimReaction] = useState<CustomTelemetryResponse | null>(null);
+  const seededSlidersRef = useRef(false);
+
+  useEffect(() => {
+    if (!seededSlidersRef.current && overview?.ultima_lectura) {
+      seededSlidersRef.current = true;
+      setSimPh(overview.ultima_lectura.ph.toFixed(2));
+      setSimTemp(overview.ultima_lectura.temperatura_c.toFixed(1));
+      setSimDo(overview.ultima_lectura.oxigeno_mg_l.toFixed(2));
+    }
+  }, [overview?.ultima_lectura]);
+
   useEffect(() => {
     setApiUrlInput(config.apiUrl);
     setApiKeyInput(config.apiKey);
@@ -197,7 +218,37 @@ export function DeveloperPage({
     }
   };
 
+  const applyCustomTelemetry = async (phVal?: number, tempVal?: number, doVal?: number) => {
+    setFeedback(null);
+    const ph = phVal ?? Number(simPh);
+    const temperatura_c = tempVal ?? Number(simTemp);
+    const oxigeno_mg_l = doVal ?? Number(simDo);
+    if (![ph, temperatura_c, oxigeno_mg_l].every((n) => Number.isFinite(n))) {
+      setFeedback({ type: "err", text: "Ingresa valores numéricos válidos para los 3 parámetros." });
+      return;
+    }
+    setSimSending(true);
+    try {
+      const res = await injectCustomTelemetryApi(config, { ph, temperatura_c, oxigeno_mg_l });
+      setSimReaction(res);
+      setFeedback({
+        type: "ok",
+        text: `Lectura registrada en Dashboard: pH ${res.ph.toFixed(2)}, Temp ${res.temperatura_c.toFixed(1)} °C, DO ${res.oxigeno_mg_l.toFixed(2)} mg/L · Bomba ${res.actuador_estado ? "ENCENDIDA" : "APAGADA"}.`,
+      });
+      loadDevData();
+      onRefresh();
+    } catch (err) {
+      setFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : "No se pudo registrar la lectura personalizada.",
+      });
+    } finally {
+      setSimSending(false);
+    }
+  };
+
   const latest = overview?.ultima_lectura;
+  const getThr = (p: "ph" | "temperatura" | "oxigeno") => overview?.umbrales.find((u) => u.parametro === p);
 
   return (
     <div className="space-y-6">
@@ -241,13 +292,193 @@ export function DeveloperPage({
         <div
           className={`rounded-xl border px-4 py-3 text-xs font-semibold ${
             feedback.type === "ok"
-              ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-              : "border-rose-200 bg-rose-50 text-rose-800"
+              ? "border-teal-200 bg-teal-50 text-teal-900"
+              : "border-indigo-300 bg-indigo-50 text-indigo-950"
           }`}
         >
           {feedback.text}
         </div>
       )}
+
+      {/* Simulador Interactivo de 3 Variables (Registro directo en Dashboard) */}
+      <div className="overflow-hidden rounded-2xl border border-slate-200 border-t-4 border-t-sky-600 bg-white shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sky-100 bg-sky-50/70 px-5 py-3.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-600 text-white">
+              <Sliders className="h-4 w-4" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-slate-900">
+                Simulador Interactivo de Variables (Registro Directo en Dashboard)
+              </h3>
+              <p className="text-xs text-sky-900">
+                Ajusta pH, Temperatura y Oxígeno Disuelto libremente y observa la reacción en vivo de la bomba aireadora, alertas y diagnóstico.
+              </p>
+            </div>
+          </div>
+
+          <Link
+            to="/"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-sky-200 bg-white px-3 py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-50"
+          >
+            Ver en Dashboard Principal
+          </Link>
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            applyCustomTelemetry();
+          }}
+          className="space-y-4 p-5"
+        >
+          <div className="grid gap-4 md:grid-cols-3">
+            {/* pH */}
+            <div className="rounded-xl border border-sky-200 bg-sky-50/40 p-4">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-bold uppercase text-sky-900">pH (0.00 – 14.00)</label>
+                <span className="font-mono text-xs text-sky-700">
+                  Óptimo: {getThr("ph")?.min_optimo ?? 6.5}–{getThr("ph")?.max_optimo ?? 9.5}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={14}
+                step={0.05}
+                value={Number(simPh) || 0}
+                onChange={(e) => setSimPh(e.target.value)}
+                onMouseUp={() => autoSendOnRelease && applyCustomTelemetry()}
+                onTouchEnd={() => autoSendOnRelease && applyCustomTelemetry()}
+                className="mt-3 w-full accent-sky-600"
+                aria-label="Slider pH"
+              />
+              <input
+                type="number"
+                min={0}
+                max={14}
+                step={0.05}
+                required
+                value={simPh}
+                onChange={(e) => setSimPh(e.target.value)}
+                className="mt-2 w-full rounded-lg border border-sky-200 bg-white px-3 py-1.5 font-mono text-sm font-bold text-slate-900"
+                aria-label="Valor pH personalizado"
+              />
+            </div>
+
+            {/* Temperatura */}
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-bold uppercase text-indigo-900">Temperatura (°C)</label>
+                <span className="font-mono text-xs text-indigo-700">
+                  Óptimo: {getThr("temperatura")?.min_optimo ?? 20}–{getThr("temperatura")?.max_optimo ?? 30}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={50}
+                step={0.1}
+                value={Number(simTemp) || 0}
+                onChange={(e) => setSimTemp(e.target.value)}
+                onMouseUp={() => autoSendOnRelease && applyCustomTelemetry()}
+                onTouchEnd={() => autoSendOnRelease && applyCustomTelemetry()}
+                className="mt-3 w-full accent-indigo-600"
+                aria-label="Slider Temperatura"
+              />
+              <input
+                type="number"
+                min={-5}
+                max={60}
+                step={0.1}
+                required
+                value={simTemp}
+                onChange={(e) => setSimTemp(e.target.value)}
+                className="mt-2 w-full rounded-lg border border-indigo-200 bg-white px-3 py-1.5 font-mono text-sm font-bold text-slate-900"
+                aria-label="Valor Temperatura personalizado"
+              />
+            </div>
+
+            {/* Oxígeno Disuelto */}
+            <div className="rounded-xl border border-teal-200 bg-teal-50/40 p-4">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-bold uppercase text-teal-900">Oxígeno Disuelto (mg/L)</label>
+                <span className="font-mono text-xs text-teal-700">
+                  Óptimo: {getThr("oxigeno")?.min_optimo ?? 5}–{getThr("oxigeno")?.max_optimo ?? 9}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={15}
+                step={0.1}
+                value={Number(simDo) || 0}
+                onChange={(e) => setSimDo(e.target.value)}
+                onMouseUp={() => autoSendOnRelease && applyCustomTelemetry()}
+                onTouchEnd={() => autoSendOnRelease && applyCustomTelemetry()}
+                className="mt-3 w-full accent-teal-600"
+                aria-label="Slider Oxígeno Disuelto"
+              />
+              <input
+                type="number"
+                min={0}
+                max={20}
+                step={0.1}
+                required
+                value={simDo}
+                onChange={(e) => setSimDo(e.target.value)}
+                className="mt-2 w-full rounded-lg border border-teal-200 bg-white px-3 py-1.5 font-mono text-sm font-bold text-slate-900"
+                aria-label="Valor Oxígeno Disuelto personalizado"
+              />
+              <p className="mt-1 text-[11px] text-teal-800">
+                En AUTO activa la bomba aireadora si baja de {getThr("oxigeno")?.min_optimo ?? 5} mg/L.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-600">
+              <input
+                type="checkbox"
+                checked={autoSendOnRelease}
+                onChange={(e) => setAutoSendOnRelease(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+              />
+              Enviar automáticamente al soltar el deslizador
+            </label>
+
+            <button
+              type="submit"
+              disabled={simSending}
+              className="inline-flex items-center gap-2 rounded-xl bg-sky-600 px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-sky-700 disabled:opacity-60"
+            >
+              <Send className="h-3.5 w-3.5" />
+              {simSending ? "Registrando..." : "Aplicar y Registrar Lectura"}
+            </button>
+          </div>
+
+          {simReaction && (
+            <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs md:grid-cols-3">
+              <div>
+                <p className="text-slate-500">Reacción Bomba Aireadora ({simReaction.modo_operacion})</p>
+                <p className={`mt-0.5 font-bold ${simReaction.actuador_estado ? "text-teal-700" : "text-slate-700"}`}>
+                  {simReaction.actuador_estado ? "ENCENDIDA" : "APAGADA"}
+                </p>
+              </div>
+              <div>
+                <p className="text-slate-500">Alertas Activas / Calidad</p>
+                <p className="mt-0.5 font-bold text-slate-900">
+                  {simReaction.alertas_activas} activa(s) · {simReaction.calidad_dato}
+                </p>
+              </div>
+              <div>
+                <p className="text-slate-500">Diagnóstico ({simReaction.diagnostico.nivel})</p>
+                <p className="mt-0.5 font-medium text-slate-700">{simReaction.diagnostico.resumen}</p>
+              </div>
+            </div>
+          )}
+        </form>
+      </div>
 
       {/* Infraestructura + Gemelo Digital Wokwi */}
       <div className="grid gap-6 lg:grid-cols-2">

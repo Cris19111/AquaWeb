@@ -310,3 +310,30 @@ export async function registerAccountWithSimulatedOtp(
     body: JSON.stringify({ email, password }),
   });
 }
+
+export interface CustomTelemetryResponse {
+  status: string;
+  ph: number;
+  temperatura_c: number;
+  oxigeno_mg_l: number;
+  modo_operacion: "AUTO" | "MANUAL";
+  actuador_estado: boolean;
+  calidad_dato: string;
+  alertas_activas: number;
+  diagnostico: {
+    nivel: "OPTIMO" | "ADVERTENCIA" | "CRITICO";
+    resumen: string;
+    recomendaciones: string[];
+    reglas_activadas: string[];
+  };
+}
+
+export async function injectCustomTelemetryApi(
+  cfg: ServerConfig,
+  payload: { ph: number; temperatura_c: number; oxigeno_mg_l: number }
+): Promise<CustomTelemetryResponse> {
+  return await fetchJson<CustomTelemetryResponse>(cfg, "/api/simulate/custom", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}

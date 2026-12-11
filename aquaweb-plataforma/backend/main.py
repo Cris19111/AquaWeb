@@ -45,6 +45,7 @@ from backend.schemas import (
     CommEventOut,
     CommandOut,
     ControlCommandRequest,
+    CustomTelemetrySimulateRequest,
     DeviceOut,
     EstanqueOut,
     PdfReportOut,
@@ -738,6 +739,75 @@ def simulate_laboratory_scenario(
         "escenario": esc,
         "detalle": "Lecturas estables dentro de rango óptimo; enlace ONLINE y alertas resueltas por histéresis.",
         "resultado": res,
+    }
+
+
+@app.post("/api/simulate/custom", dependencies=[Depends(verify_write_access)])
+def simulate_custom_telemetry(
+    body: CustomTelemetrySimulateRequest,
+    device_id: str | None = Query(default=None),
+    current_user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Permite modificar manualmente pH, Temperatura y Oxígeno Disuelto y registrar la reacción real en el sistema."""
+    device = _get_user_device(db, current_user, device_id)
+    dev_id = device.client_id_mqtt
+    topic_tel = f"{settings.topic_prefix(dev_id)}/telemetria"
+
+    thresholds = list(
+        db.scalars(
+            select(UmbralParametro).where(
+                UmbralParametro.estanque_id == device.estanque_id,
+                UmbralParametro.parametro.in_(ACTIVE_PARAMETERS),
+            )
+        )
+    )
+    thr_map = {u.parametro: u for u in thresholds}
+    u_do = thr_map.get("oxigeno")
+    do_min = float(u_do.min_optimo) if u_do else 5.0
+
+    modo = body.modo_operacion or device.modo_operacion
+    if modo == "AUTO":
+        actuador = round(float(body.oxigeno_mg_l), 2) < do_min
+    else:
+        actuador = bool(body.actuador_estado) if body.actuador_estado is not None else bool(device.actuador_activo)
+
+    ph_val = round(float(body.ph), 2)
+    temp_val = round(float(body.temperatura_c), 2)
+    do_val = round(float(body.oxigeno_mg_l), 2)
+
+    raw = json.dumps(
+        {
+            "device_id": dev_id,
+            "ph": ph_val,
+            "temperatura_c": temp_val,
+            "oxigeno_mg_l": do_val,
+            "actuador_estado": actuador,
+            "modo_operacion": modo,
+        }
+    ).encode("utf-8")
+    res = telemetry_processor.process_raw_telemetry(topic_tel, raw, dev_id, now=utcnow())
+
+    active_alerts = list(
+        db.scalars(
+            select(Alerta).where(
+                Alerta.dispositivo_id == device.id,
+                Alerta.estado.in_(("ACTIVA", "RECONOCIDA")),
+            )
+        )
+    )
+    diag = compute_deterministic_diagnosis(ph_val, temp_val, do_val, thr_map)
+
+    return {
+        "status": res.get("status", "persisted"),
+        "ph": ph_val,
+        "temperatura_c": temp_val,
+        "oxigeno_mg_l": do_val,
+        "modo_operacion": modo,
+        "actuador_estado": actuador,
+        "calidad_dato": res.get("calidad_dato", "VALIDA"),
+        "alertas_activas": len(active_alerts),
+        "diagnostico": diag.model_dump(mode="json"),
     }
 
 
