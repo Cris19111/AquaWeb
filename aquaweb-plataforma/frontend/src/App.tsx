@@ -195,7 +195,7 @@ export default function App() {
   return (
     <HashRouter key={currentUserId ?? "anon"}>
       <div className="flex min-h-screen flex-col bg-slate-100">
-        <header className="no-print sticky top-0 z-30 border-b border-sky-900/40 bg-gradient-to-r from-slate-900 via-sky-950 to-indigo-950 text-white shadow-sm">
+        <header className="no-print sticky top-0 z-30 border-b border-slate-800 bg-slate-900 text-white shadow-sm">
           <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
             <div className="flex items-center gap-2.5">
               <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-cyan-500 text-slate-950 shadow-sm">

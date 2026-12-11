@@ -135,7 +135,7 @@ export function OverviewPage({ overview }: Props) {
           </div>
         )}
 
-        <div className="flex flex-col justify-between rounded-2xl bg-gradient-to-br from-slate-900 via-sky-950 to-cyan-950 p-5 text-white shadow-sm">
+        <div className="flex flex-col justify-between rounded-2xl border border-slate-800 bg-slate-900 p-5 text-white shadow-sm">
           <div>
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-white">Bomba Aireadora del Estanque</h3>
