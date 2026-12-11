@@ -89,10 +89,18 @@ LIMITES_FISICOS = {
     "oxigeno": (0.0, 20.0),
 }
 
+# Modelo determinístico de regulación de Oxígeno Disuelto (Opción 1: lineal + histéresis)
+K_BOMBA_MG_L_S = 0.18       # Aporte de oxigenación mientras la bomba está encendida (mg/L·s)
+R_RESP_MG_L_S = 0.03        # Consumo biológico base del estanque (mg/L·s) -> neto +0.15 mg/L·s
+HISTERESIS_DO_MG_L = 1.50   # Apaga la bomba al superar min_optimo + 1.50 (ej. 5.0 -> 6.50 mg/L)
+
 estado_sistema = {
     "modo_operacion": "AUTO",     # "AUTO" | "MANUAL"
     "actuador_estado": False,     # True | False
     "simular_silencio": False,
+    "delta_do_bomba": 0.0,
+    "bomba_encendida_seg": 0.0,
+    "ultimo_modelo_do_ms": None,
     "umbrales": {
         "ph": {"min": 6.5, "max": 9.5},
         "temperatura": {"min": 20.0, "max": 30.0},
@@ -128,10 +136,49 @@ def leer_ph():
     return round((crudo / ADC_MAX_12BIT) * 14.0, 2)
 
 
-def leer_oxigeno():
-    """Escala ADC 12-bit de GPIO 35 a Oxígeno Disuelto 0.00 - 15.00 mg/L."""
+def leer_oxigeno_base():
+    """Escala ADC 12-bit de GPIO 35 a Oxígeno Disuelto base 0.00 - 15.00 mg/L."""
     crudo = adc_oxigeno.read()
     return round((crudo / ADC_MAX_12BIT) * 15.0, 2)
+
+
+def actualizar_modelo_oxigeno(do_base, ahora_ms=None):
+    """Regula DO con modelo lineal: DO(t+dt) = DO_base + delta_bomba según tiempo encendido."""
+    ahora = time.ticks_ms() if ahora_ms is None else ahora_ms
+    prev_ms = estado_sistema["ultimo_modelo_do_ms"]
+    if prev_ms is None:
+        dt = 0.0
+    else:
+        dt = max(0.0, min(10.0, time.ticks_diff(ahora, prev_ms) / 1000.0))
+    estado_sistema["ultimo_modelo_do_ms"] = ahora
+
+    u = estado_sistema["umbrales"]["oxigeno"]
+    do_objetivo = min(u["max"], round(u["min"] + HISTERESIS_DO_MG_L, 2))
+    do_techo = max(do_base, u["max"])
+
+    if estado_sistema["actuador_estado"]:
+        estado_sistema["bomba_encendida_seg"] += dt
+        ganancia_neta = K_BOMBA_MG_L_S - R_RESP_MG_L_S
+        delta_max = max(0.0, do_techo - do_base)
+        estado_sistema["delta_do_bomba"] = min(
+            delta_max,
+            max(0.0, estado_sistema["delta_do_bomba"] + ganancia_neta * dt),
+        )
+    else:
+        estado_sistema["bomba_encendida_seg"] = 0.0
+        if do_base >= do_objetivo:
+            estado_sistema["delta_do_bomba"] = 0.0
+        else:
+            estado_sistema["delta_do_bomba"] = max(
+                0.0, estado_sistema["delta_do_bomba"] - R_RESP_MG_L_S * dt
+            )
+
+    return round(max(0.0, min(15.0, do_base + estado_sistema["delta_do_bomba"])), 2)
+
+
+def leer_oxigeno():
+    """Retorna Oxígeno Disuelto (mg/L) incorporando regulación automática de la bomba."""
+    return actualizar_modelo_oxigeno(leer_oxigeno_base())
 
 
 def leer_temperatura(respaldo_temp):
@@ -144,15 +191,34 @@ def leer_temperatura(respaldo_temp):
 
 
 def actualizar_actuador(lecturas):
-    """En AUTO enciende la bomba aireadora únicamente cuando el Oxígeno Disuelto baja del mínimo óptimo."""
+    """En AUTO regula la bomba con histéresis: ON si DO < min_optimo, OFF si DO >= min_optimo + histéresis."""
     if estado_sistema["modo_operacion"] == "MANUAL":
         led_actuador.value(1 if estado_sistema["actuador_estado"] else 0)
         return
 
-    u = estado_sistema["umbrales"]
-    necesita_aireacion = lecturas["oxigeno_mg_l"] < u["oxigeno"]["min"]
-    estado_sistema["actuador_estado"] = necesita_aireacion
-    led_actuador.value(1 if necesita_aireacion else 0)
+    u = estado_sistema["umbrales"]["oxigeno"]
+    do_min = u["min"]
+    do_obj = min(u["max"], round(do_min + HISTERESIS_DO_MG_L, 2))
+    do_val = lecturas["oxigeno_mg_l"]
+
+    if not estado_sistema["actuador_estado"] and do_val < do_min:
+        estado_sistema["actuador_estado"] = True
+        t_est = (do_obj - do_val) / max(0.01, K_BOMBA_MG_L_S - R_RESP_MG_L_S)
+        print(
+            "[CONTROL DO] Hipoxia ({:.2f} < {:.2f} mg/L) -> Bomba ON (est. {:.1f} s hasta {:.2f} mg/L)".format(
+                do_val, do_min, t_est, do_obj
+            )
+        )
+    elif estado_sistema["actuador_estado"] and do_val >= do_obj:
+        print(
+            "[CONTROL DO] Oxigeno regulado ({:.2f} >= {:.2f} mg/L) tras {:.1f} s -> Bomba OFF".format(
+                do_val, do_obj, estado_sistema["bomba_encendida_seg"]
+            )
+        )
+        estado_sistema["actuador_estado"] = False
+        estado_sistema["bomba_encendida_seg"] = 0.0
+
+    led_actuador.value(1 if estado_sistema["actuador_estado"] else 0)
 
 
 def procesar_irq_boton(lecturas):
