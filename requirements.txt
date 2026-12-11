@@ -1,7 +1,3 @@
-# AquaWeb IoT - Avance 3 (Módulo de Comunicación MQTT)
-# Dependencias principales del backend Python
-paho-mqtt>=2.1.0
-
-# Dependencias opcionales para generación automática del informe DOCX y evidencias
-# python-docx>=1.1.0
-# Pillow>=10.0.0
+# AquaWeb IoT — Dependencias Python del Backend (Plataforma Full-Stack + Avance 3)
+# Incluye FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2, psycopg, paho-mqtt v2, PyJWT, fpdf2 y pytest.
+-r aquaweb-plataforma/requirements.txt

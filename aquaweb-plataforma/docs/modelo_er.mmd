@@ -1,15 +1,19 @@
 erDiagram
     ESTANQUES ||--o{ DISPOSITIVOS : "alberga"
     ESTANQUES ||--o{ UMBRALES_PARAMETROS : "define"
+    ESTANQUES ||--o{ REPORTES_PDF : "genera"
     DISPOSITIVOS ||--o{ LECTURAS_TELEMETRIA : "emite"
     DISPOSITIVOS ||--o{ ALERTAS : "genera"
     LECTURAS_TELEMETRIA ||--o{ ALERTAS : "origina"
     DISPOSITIVOS ||--o{ EVENTOS_COMUNICACION : "registra"
     DISPOSITIVOS ||--o{ ORDENES_CONTROL : "recibe"
+    DISPOSITIVOS ||--o{ MENSAJES_RECHAZADOS : "audita"
+    DISPOSITIVOS ||--o{ REPORTES_PDF : "documenta"
 
     ESTANQUES {
         SERIAL id PK
-        VARCHAR nombre
+        UUID user_id "Propietario Supabase Auth"
+        VARCHAR nombre UK
         VARCHAR ubicacion
         VARCHAR especie
         NUMERIC volumen_m3
@@ -33,7 +37,7 @@ erDiagram
     UMBRALES_PARAMETROS {
         SERIAL id PK
         INTEGER estanque_id FK
-        VARCHAR parametro "ph | temperatura | tds | ec | salinidad"
+        VARCHAR parametro "ph | temperatura | oxigeno"
         NUMERIC min_optimo
         NUMERIC max_optimo
         NUMERIC min_fisico
@@ -45,11 +49,9 @@ erDiagram
     LECTURAS_TELEMETRIA {
         BIGSERIAL id PK
         INTEGER dispositivo_id FK
-        NUMERIC ph
-        NUMERIC temperatura_c
-        NUMERIC tds_ppm
-        NUMERIC ec_ppm
-        NUMERIC salinidad_ppm
+        NUMERIC ph "0.0 - 14.0"
+        NUMERIC temperatura_c "-5.0 - 60.0"
+        NUMERIC oxigeno_mg_l "0.0 - 20.0"
         BOOLEAN actuador_estado
         VARCHAR modo_operacion "AUTO | MANUAL"
         VARCHAR calidad_dato "VALIDA | SOSPECHOSA"
@@ -75,7 +77,7 @@ erDiagram
         BIGSERIAL id PK
         INTEGER dispositivo_id FK
         VARCHAR estado_anterior
-        VARCHAR estado_nuevo
+        VARCHAR estado_nuevo "ONLINE | SIN_DATOS | OFFLINE"
         VARCHAR gravedad "INFO | WARNING | CRITICAL"
         TEXT detalle
         TIMESTAMPTZ registrado_en
@@ -95,8 +97,23 @@ erDiagram
 
     MENSAJES_RECHAZADOS {
         BIGSERIAL id PK
+        INTEGER dispositivo_id FK
         VARCHAR topico
         TEXT payload_crudo
         TEXT motivo_rechazo
         TIMESTAMPTZ recibido_en
+    }
+
+    REPORTES_PDF {
+        BIGSERIAL id PK
+        UUID user_id
+        INTEGER estanque_id FK
+        INTEGER dispositivo_id FK
+        VARCHAR rango
+        VARCHAR nombre_archivo
+        TEXT storage_path
+        INTEGER tamano_bytes
+        INTEGER total_lecturas
+        NUMERIC indice_salud
+        TIMESTAMPTZ creado_en
     }
