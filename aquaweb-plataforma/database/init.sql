@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS umbrales_parametros (
     id             SERIAL PRIMARY KEY,
     estanque_id    INTEGER NOT NULL REFERENCES estanques(id) ON DELETE CASCADE,
     parametro      VARCHAR(20) NOT NULL
-                       CHECK (parametro IN ('ph', 'temperatura')),
+                       CHECK (parametro IN ('ph', 'temperatura', 'oxigeno')),
     min_optimo     NUMERIC(10, 2) NOT NULL,
     max_optimo     NUMERIC(10, 2) NOT NULL,
     min_fisico     NUMERIC(10, 2) NOT NULL,
@@ -59,12 +59,13 @@ CREATE TABLE IF NOT EXISTS umbrales_parametros (
     )
 );
 
--- 4. Series de tiempo de telemetría (variables activas: pH y Temperatura)
+-- 4. Series de tiempo de telemetría (variables activas: pH, Temperatura y Oxígeno Disuelto)
 CREATE TABLE IF NOT EXISTS lecturas_telemetria (
     id                    BIGSERIAL PRIMARY KEY,
     dispositivo_id        INTEGER NOT NULL REFERENCES dispositivos(id) ON DELETE CASCADE,
     ph                    NUMERIC(5, 2) NOT NULL CHECK (ph >= 0.0 AND ph <= 14.0),
     temperatura_c         NUMERIC(5, 2) NOT NULL CHECK (temperatura_c >= -5.0 AND temperatura_c <= 60.0),
+    oxigeno_mg_l          NUMERIC(5, 2) NOT NULL DEFAULT 6.50 CHECK (oxigeno_mg_l >= 0.0 AND oxigeno_mg_l <= 20.0),
     actuador_estado       BOOLEAN NOT NULL,
     modo_operacion        VARCHAR(10) NOT NULL CHECK (modo_operacion IN ('AUTO', 'MANUAL')),
     calidad_dato          VARCHAR(15) NOT NULL DEFAULT 'VALIDA'

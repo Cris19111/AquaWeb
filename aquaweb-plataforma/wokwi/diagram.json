@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "author": "AquaWeb IoT — Estanque Chame (pH + Temperatura)",
+  "author": "AquaWeb IoT — Estanque Chame (pH + Temperatura + Oxígeno Disuelto)",
   "editor": "wokwi",
   "parts": [
     {
@@ -16,6 +16,13 @@
       "top": -60,
       "left": -170,
       "attrs": { "label": "pH PH0-14/ADS1115 (GPIO 34)", "value": "560" }
+    },
+    {
+      "type": "wokwi-potentiometer",
+      "id": "pot_oxigeno",
+      "top": 55,
+      "left": -170,
+      "attrs": { "label": "Oxígeno Disuelto DO (GPIO 35)", "value": "460" }
     },
     {
       "type": "wokwi-dht22",
@@ -67,6 +74,10 @@
     [ "pot_ph:VCC", "esp:3V3", "red", [ "v0" ] ],
     [ "pot_ph:GND", "esp:GND.1", "black", [ "v0" ] ],
     [ "pot_ph:SIG", "esp:34", "orange", [ "v0" ] ],
+
+    [ "pot_oxigeno:VCC", "esp:3V3", "red", [ "v0" ] ],
+    [ "pot_oxigeno:GND", "esp:GND.1", "black", [ "v0" ] ],
+    [ "pot_oxigeno:SIG", "esp:35", "cyan", [ "v0" ] ],
 
     [ "dht_temp:VCC", "esp:3V3", "red", [ "v0" ] ],
     [ "dht_temp:GND", "esp:GND.2", "black", [ "v0" ] ],

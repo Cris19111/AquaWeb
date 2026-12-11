@@ -233,8 +233,6 @@ def update_user_pond(
         estanque.nombre = body.nombre.strip()
     if body.ubicacion is not None:
         estanque.ubicacion = body.ubicacion.strip()
-    if body.especie is not None:
-        estanque.especie = body.especie.strip()
     if body.volumen_m3 is not None:
         estanque.volumen_m3 = round(float(body.volumen_m3), 2)
     db.commit()
@@ -293,6 +291,7 @@ def get_overview(
     diagnostico = compute_deterministic_diagnosis(
         float(latest.ph) if latest else None,
         float(latest.temperatura_c) if latest else None,
+        float(latest.oxigeno_mg_l) if latest else None,
         thr_map,
     )
 
@@ -303,6 +302,7 @@ def get_overview(
             "id": r.id,
             "ph": float(r.ph),
             "temperatura_c": float(r.temperatura_c),
+            "oxigeno_mg_l": float(r.oxigeno_mg_l),
             "actuador_estado": bool(r.actuador_estado),
             "modo_operacion": r.modo_operacion,
             "calidad_dato": r.calidad_dato,
@@ -672,12 +672,15 @@ def simulate_laboratory_scenario(
     now = utcnow()
     esc = body.escenario
 
-    def _inject(ph: float, temp: float, actuador: bool, offset_s: int = 0) -> dict[str, Any]:
+    def _inject(
+        ph: float, temp: float, oxigeno: float, actuador: bool, offset_s: int = 0
+    ) -> dict[str, Any]:
         raw = json.dumps(
             {
                 "device_id": dev_id,
                 "ph": ph,
                 "temperatura_c": temp,
+                "oxigeno_mg_l": oxigeno,
                 "actuador_estado": actuador,
                 "modo_operacion": "AUTO",
             }
@@ -687,26 +690,29 @@ def simulate_laboratory_scenario(
         )
 
     if esc == "acidez_critica":
-        res = _inject(5.15, 26.8, True)
-        return {"escenario": esc, "detalle": "Inyectada acidez crítica (pH 5.15) con relé/bomba ON.", "resultado": res}
+        res = _inject(5.15, 26.8, 6.8, False)
+        return {"escenario": esc, "detalle": "Inyectada acidez crítica (pH 5.15) con DO estable y bomba aireadora OFF.", "resultado": res}
     if esc == "alcalinidad_alta":
-        res = _inject(10.45, 28.4, True)
-        return {"escenario": esc, "detalle": "Inyectada alcalinidad alta (pH 10.45; riesgo NH3) con bomba ON.", "resultado": res}
+        res = _inject(10.45, 28.4, 7.1, False)
+        return {"escenario": esc, "detalle": "Inyectada alcalinidad alta (pH 10.45; riesgo NH3) con bomba OFF.", "resultado": res}
     if esc == "estres_termico":
-        res = _inject(7.95, 33.8, True)
-        return {"escenario": esc, "detalle": "Inyectado estrés térmico (33.8 °C > 30.0 °C) con bomba ON.", "resultado": res}
+        res = _inject(7.95, 33.8, 6.4, False)
+        return {"escenario": esc, "detalle": "Inyectado estrés térmico (33.8 °C > 30.0 °C).", "resultado": res}
     if esc == "frio_extremo":
-        res = _inject(7.75, 16.5, True)
-        return {"escenario": esc, "detalle": "Inyectado descenso térmico (16.5 °C < 20.0 °C) con bomba ON.", "resultado": res}
+        res = _inject(7.75, 16.5, 7.5, False)
+        return {"escenario": esc, "detalle": "Inyectado descenso térmico (16.5 °C < 20.0 °C).", "resultado": res}
+    if esc == "hipoxia_critica":
+        res = _inject(7.45, 28.2, 3.15, True)
+        return {"escenario": esc, "detalle": "Inyectada hipoxia crítica (DO 3.15 mg/L < 5.0 mg/L) -> bomba aireadora ON.", "resultado": res}
     if esc == "sonda_congelada":
         last_res: dict[str, Any] = {}
         cycles = telemetry_processor.frozen_cycles
         for i in range(cycles):
-            last_res = _inject(7.82, 26.4, False, offset_s=i * 5)
+            last_res = _inject(7.82, 26.4, 6.85, False, offset_s=i * 5)
         return {"escenario": esc, "detalle": f"Inyectados {cycles} ciclos idénticos; lectura marcada SOSPECHOSA.", "resultado": last_res}
     if esc == "salto_abrupto":
-        _inject(7.80, 26.5, False, offset_s=0)
-        res = _inject(11.40, 26.7, True, offset_s=5)
+        _inject(7.80, 26.5, 6.9, False, offset_s=0)
+        res = _inject(11.40, 26.7, 6.9, False, offset_s=5)
         return {"escenario": esc, "detalle": "Inyectado salto abrupto ΔpH=3.60 en 5 s; lectura marcada SOSPECHOSA.", "resultado": res}
     if esc == "trama_corrupta":
         bad = b'{"ph": 19.9, "temperatura_c": NaN, "broken": true'
@@ -727,7 +733,7 @@ def simulate_laboratory_scenario(
         return {"escenario": esc, "detalle": "Simulado Testamento LWT OFFLINE."}
 
     for i in range(telemetry_processor.resolve_cycles):
-        res = _inject(7.85 + i * 0.02, 27.1 + i * 0.05, False, offset_s=i * 5)
+        res = _inject(7.85 + i * 0.02, 27.1 + i * 0.05, 6.95 + i * 0.05, False, offset_s=i * 5)
     return {
         "escenario": esc,
         "detalle": "Lecturas estables dentro de rango óptimo; enlace ONLINE y alertas resueltas por histéresis.",

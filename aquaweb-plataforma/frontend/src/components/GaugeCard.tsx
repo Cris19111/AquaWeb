@@ -34,15 +34,15 @@ export function GaugeCard({
   }
 
   const badgeStyles = {
-    Óptimo: "bg-emerald-50 text-emerald-700 ring-emerald-200",
-    Advertencia: "bg-amber-50 text-amber-700 ring-amber-200",
-    Crítico: "bg-rose-50 text-rose-700 ring-rose-200",
+    Óptimo: "bg-teal-50 text-teal-800 ring-teal-200",
+    Advertencia: "bg-sky-50 text-sky-800 ring-sky-200",
+    Crítico: "bg-indigo-100 text-indigo-900 ring-indigo-300",
   }[status];
 
   const gaugeColor = {
-    Óptimo: "#10b981",
-    Advertencia: "#f59e0b",
-    Crítico: "#e11d48",
+    Óptimo: "#0d9488",
+    Advertencia: "#0284c7",
+    Crítico: "#4338ca",
   }[status];
 
   const pct = Math.min(1, Math.max(0, (value - minPhysical) / Math.max(maxPhysical - minPhysical, 1)));

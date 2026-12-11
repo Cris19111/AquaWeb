@@ -1,9 +1,10 @@
-"""Firmware MicroPython v1.20+ para ESP32 — Plataforma AquaWeb IoT (pH + Temperatura).
+"""Firmware MicroPython v1.20+ para ESP32 — Plataforma AquaWeb IoT (pH + Temperatura + Oxígeno Disuelto).
 
 Equivalente Wokwi del prototipo físico AITRIP ESP32 Type-C:
 - GPIO 34: Potenciómetro pH (0.00 – 14.00 pH) con ADC.ATTN_11DB (equiv. PH0-14 BNC + ADS1115 I2C)
+- GPIO 35: Potenciómetro Oxígeno Disuelto DO (0.00 – 15.00 mg/L) con ADC.ATTN_11DB
 - GPIO 15: Sensor DHT22 de Temperatura (°C) (equiv. sonda impermeable DROK DS18B20 1-Wire)
-- GPIO 2 : Actuador Relé JESSINIE 5V + Bomba DaToo DC 5V + LED rojo (220 Ohm)
+- GPIO 2 : Actuador Relé JESSINIE 5V + Bomba Aireadora DaToo DC 5V + LED rojo (activado por bajo Oxígeno Disuelto)
 - GPIO 5 : Indicador de conectividad Wi-Fi/MQTT (LED azul ELEGOO + 220 Ohm)
 - GPIO 4 : Botón físico de bypass manual (PULL_DOWN, IRQ_RISING, debounce 250 ms)
 """
@@ -50,6 +51,7 @@ BACKOFF_MAX_S = 60
 # PINES GPIO (ESP32 DevKitC v4 / AITRIP ESP32 Type-C)
 # ============================================================================
 PIN_POT_PH = 34
+PIN_POT_OXIGENO = 35
 PIN_DHT_TEMP = 15
 PIN_LED_ACTUADOR = 2
 PIN_LED_CONEXION = 5
@@ -63,6 +65,10 @@ ADC_MAX_12BIT = 4095
 adc_ph = ADC(Pin(PIN_POT_PH))
 adc_ph.atten(ADC.ATTN_11DB)
 adc_ph.width(ADC.WIDTH_12BIT)
+
+adc_oxigeno = ADC(Pin(PIN_POT_OXIGENO))
+adc_oxigeno.atten(ADC.ATTN_11DB)
+adc_oxigeno.width(ADC.WIDTH_12BIT)
 
 sensor_dht = dht.DHT22(Pin(PIN_DHT_TEMP))
 
@@ -80,6 +86,7 @@ btn_bypass = Pin(PIN_BTN_BYPASS, Pin.IN, Pin.PULL_DOWN)
 LIMITES_FISICOS = {
     "ph": (0.0, 14.0),
     "temperatura": (-5.0, 60.0),
+    "oxigeno": (0.0, 20.0),
 }
 
 estado_sistema = {
@@ -89,6 +96,7 @@ estado_sistema = {
     "umbrales": {
         "ph": {"min": 6.5, "max": 9.5},
         "temperatura": {"min": 20.0, "max": 30.0},
+        "oxigeno": {"min": 5.0, "max": 9.0},
     },
 }
 
@@ -120,6 +128,12 @@ def leer_ph():
     return round((crudo / ADC_MAX_12BIT) * 14.0, 2)
 
 
+def leer_oxigeno():
+    """Escala ADC 12-bit de GPIO 35 a Oxígeno Disuelto 0.00 - 15.00 mg/L."""
+    crudo = adc_oxigeno.read()
+    return round((crudo / ADC_MAX_12BIT) * 15.0, 2)
+
+
 def leer_temperatura(respaldo_temp):
     """Lee DHT22 en GPIO 15 protegiendo fallos temporales 1-Wire (equiv. DROK DS18B20)."""
     try:
@@ -130,20 +144,15 @@ def leer_temperatura(respaldo_temp):
 
 
 def actualizar_actuador(lecturas):
-    """Control determinístico por umbrales en AUTO o control directo en MANUAL."""
+    """En AUTO enciende la bomba aireadora únicamente cuando el Oxígeno Disuelto baja del mínimo óptimo."""
     if estado_sistema["modo_operacion"] == "MANUAL":
         led_actuador.value(1 if estado_sistema["actuador_estado"] else 0)
         return
 
     u = estado_sistema["umbrales"]
-    fuera_rango = (
-        lecturas["ph"] < u["ph"]["min"]
-        or lecturas["ph"] > u["ph"]["max"]
-        or lecturas["temperatura_c"] < u["temperatura"]["min"]
-        or lecturas["temperatura_c"] > u["temperatura"]["max"]
-    )
-    estado_sistema["actuador_estado"] = fuera_rango
-    led_actuador.value(1 if fuera_rango else 0)
+    necesita_aireacion = lecturas["oxigeno_mg_l"] < u["oxigeno"]["min"]
+    estado_sistema["actuador_estado"] = necesita_aireacion
+    led_actuador.value(1 if necesita_aireacion else 0)
 
 
 def procesar_irq_boton(lecturas):
@@ -365,6 +374,7 @@ def conectar_mqtt(client_id):
 
 def capturar_lecturas(ultima_temp):
     ph = leer_ph()
+    oxigeno = leer_oxigeno()
     temp, dht_ok = leer_temperatura(ultima_temp)
     if dht_ok:
         ultima_temp = temp
@@ -372,6 +382,7 @@ def capturar_lecturas(ultima_temp):
         "device_id": DEVICE_ID,
         "ph": ph,
         "temperatura_c": temp,
+        "oxigeno_mg_l": oxigeno,
     }
     return lecturas, ultima_temp
 
@@ -381,6 +392,7 @@ def publicar_telemetria(client, lecturas):
         "device_id": DEVICE_ID,
         "ph": lecturas["ph"],
         "temperatura_c": lecturas["temperatura_c"],
+        "oxigeno_mg_l": lecturas["oxigeno_mg_l"],
         "actuador_estado": estado_sistema["actuador_estado"],
         "modo_operacion": estado_sistema["modo_operacion"],
         "uptime_ms": time.ticks_ms(),
@@ -393,7 +405,7 @@ def publicar_telemetria(client, lecturas):
 def main():
     global mqtt_cliente_activo
     print("==================================================================")
-    print("  AquaWeb IoT — ESP32 MicroPython v1.20+ (pH + Temperatura)")
+    print("  AquaWeb IoT — ESP32 MicroPython (pH + Temp + Oxígeno Disuelto)")
     print("  Broker: {}:{} | Prefijo: {}".format(MQTT_BROKER, MQTT_PORT, TOPIC_PREFIX))
     print("==================================================================")
 

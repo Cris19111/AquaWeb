@@ -136,27 +136,27 @@ export function AlertsAuditPage({ config, onConnectionError, liveTick = 0 }: Pro
           >
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
-                <span
-                  className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                    a.severidad === "CRITICA" ? "bg-rose-100 text-rose-700" : "bg-amber-100 text-amber-700"
-                  }`}
-                >
-                  {a.severidad}
-                </span>
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                        a.severidad === "CRITICA" ? "bg-indigo-100 text-indigo-800" : "bg-sky-100 text-sky-800"
+                      }`}
+                    >
+                      {a.severidad}
+                    </span>
                 <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
                   {a.parametro}
                 </span>
-                <span
-                  className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                    a.estado === "ACTIVA"
-                      ? "bg-rose-50 text-rose-600"
-                      : a.estado === "RECONOCIDA"
-                      ? "bg-sky-50 text-sky-700"
-                      : "bg-emerald-50 text-emerald-700"
-                  }`}
-                >
-                  {a.estado}
-                </span>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                      a.estado === "ACTIVA"
+                        ? "bg-indigo-50 text-indigo-700"
+                        : a.estado === "RECONOCIDA"
+                        ? "bg-sky-50 text-sky-700"
+                        : "bg-teal-50 text-teal-700"
+                    }`}
+                  >
+                    {a.estado}
+                  </span>
                 <span className="text-xs text-slate-400">
                   {new Date(a.creada_en).toLocaleString("es-PA")}
                 </span>

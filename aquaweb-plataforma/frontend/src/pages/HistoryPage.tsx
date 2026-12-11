@@ -196,9 +196,11 @@ export function HistoryPage({ config, onConnectionError }: Props) {
       {/* Gráfica comparativa de doble eje: Temperatura vs pH */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="mb-4">
-          <h3 className="text-base font-bold text-slate-900">Comparación de Temperatura vs. pH</h3>
+          <h3 className="text-base font-bold text-slate-900">
+            Comparación de Temperatura, pH y Oxígeno Disuelto
+          </h3>
           <p className="text-xs text-slate-500">
-            Evolución conjunta de temperatura del agua y nivel de pH en el periodo seleccionado.
+            Evolución conjunta de los tres parámetros en el periodo seleccionado.
           </p>
         </div>
 
@@ -226,6 +228,15 @@ export function HistoryPage({ config, onConnectionError }: Props) {
                 dataKey="ph"
                 name="pH (pH)"
                 stroke={PARAM_META.ph.color}
+                strokeWidth={2}
+                dot={false}
+              />
+              <Line
+                yAxisId="right"
+                type="monotone"
+                dataKey="oxigeno_mg_l"
+                name="Oxígeno Disuelto (mg/L)"
+                stroke={PARAM_META.oxigeno.color}
                 strokeWidth={2}
                 dot={false}
               />

@@ -9,23 +9,26 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-# Variables físicas activas del proyecto (Informe Final: pH y Temperatura)
-ACTIVE_PARAMETERS: tuple[str, ...] = ("ph", "temperatura")
+# Variables físicas activas del proyecto (pH, Temperatura y Oxígeno Disuelto)
+ACTIVE_PARAMETERS: tuple[str, ...] = ("ph", "temperatura", "oxigeno")
 
 PHYSICAL_LIMITS: dict[str, tuple[float, float]] = {
     "ph": (0.0, 14.0),
     "temperatura": (-5.0, 60.0),
+    "oxigeno": (0.0, 20.0),
 }
 
 DEFAULT_THRESHOLDS: dict[str, dict[str, float | str]] = {
     "ph": {"min_optimo": 6.5, "max_optimo": 9.5, "min_fisico": 0.0, "max_fisico": 14.0, "unidad": "pH"},
     "temperatura": {"min_optimo": 20.0, "max_optimo": 30.0, "min_fisico": -5.0, "max_fisico": 60.0, "unidad": "°C"},
+    "oxigeno": {"min_optimo": 5.0, "max_optimo": 9.0, "min_fisico": 0.0, "max_fisico": 20.0, "unidad": "mg/L"},
 }
 
 # Saltos máximos físicamente plausibles entre dos lecturas consecutivas (<= 30 s)
 MAX_ABRUPT_JUMP: dict[str, float] = {
     "ph": 2.5,
     "temperatura": 8.0,
+    "oxigeno": 4.0,
 }
 
 

@@ -41,14 +41,15 @@ FROM estanques e
 WHERE e.nombre = 'Estanque #1 - Chame'
 ON CONFLICT (client_id_mqtt) DO NOTHING;
 
--- 3. Umbrales óptimos y físicos de referencia para pH y Temperatura
+-- 3. Umbrales óptimos y físicos de referencia para pH, Temperatura y Oxígeno Disuelto
 INSERT INTO umbrales_parametros (estanque_id, parametro, min_optimo, max_optimo, min_fisico, max_fisico, unidad)
 SELECT e.id, v.parametro, v.min_opt, v.max_opt, v.min_fis, v.max_fis, v.unidad
 FROM estanques e
 CROSS JOIN (
     VALUES
         ('ph',          6.50,  9.50,  0.00, 14.00, 'pH'),
-        ('temperatura', 20.00, 30.00, -5.00, 60.00, '°C')
+        ('temperatura', 20.00, 30.00, -5.00, 60.00, '°C'),
+        ('oxigeno',      5.00,  9.00,  0.00, 20.00, 'mg/L')
 ) AS v(parametro, min_opt, max_opt, min_fis, max_fis, unidad)
 WHERE e.nombre = 'Estanque #1 - Chame'
 ON CONFLICT (estanque_id, parametro) DO NOTHING;
@@ -68,6 +69,7 @@ BEGIN
             dispositivo_id,
             ph,
             temperatura_c,
+            oxigeno_mg_l,
             actuador_estado,
             modo_operacion,
             calidad_dato,
@@ -89,7 +91,13 @@ BEGIN
                 + CASE WHEN idx BETWEEN 134 AND 136 THEN 1.95 ELSE 0.0 END
                 + ((idx % 5) - 2) * 0.08
             )::NUMERIC, 2) AS temp_val,
-            (idx BETWEEN 42 AND 44 OR idx BETWEEN 118 AND 120 OR idx BETWEEN 134 AND 136) AS act_val,
+            ROUND((
+                6.70
+                + 1.15 * SIN(EXTRACT(EPOCH FROM ts) / 86400.0 * 2.0 * PI() - 1.5)
+                - CASE WHEN idx BETWEEN 134 AND 136 THEN 2.35 ELSE 0.0 END
+                + ((idx % 5) - 2) * 0.06
+            )::NUMERIC, 2) AS oxigeno_val,
+            (idx BETWEEN 134 AND 136) AS act_val,
             'AUTO',
             CASE WHEN idx IN (90, 91) THEN 'SOSPECHOSA' ELSE 'VALIDA' END,
             ts,

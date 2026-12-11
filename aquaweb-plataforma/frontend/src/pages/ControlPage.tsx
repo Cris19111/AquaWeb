@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { MapPin, Power, Save, SlidersHorizontal } from "lucide-react";
+import { History, MapPin, Power, Save, SlidersHorizontal } from "lucide-react";
 import {
   fetchCommands,
   fetchThresholds,
@@ -25,7 +25,6 @@ export function ControlPage({ config, overview, onRefresh, onConnectionError, li
   const [pondForm, setPondForm] = useState({
     nombre: overview?.estanque?.nombre || "Estanque #1 - Chame",
     ubicacion: overview?.estanque?.ubicacion || "Chame, Panamá Oeste, Panamá",
-    especie: overview?.estanque?.especie || "Por definir",
     volumen_m3: String(overview?.estanque?.volumen_m3 || 4500),
   });
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
@@ -40,7 +39,6 @@ export function ControlPage({ config, overview, onRefresh, onConnectionError, li
       setPondForm({
         nombre: overview.estanque.nombre,
         ubicacion: overview.estanque.ubicacion,
-        especie: overview.estanque.especie,
         volumen_m3: String(overview.estanque.volumen_m3),
       });
     }
@@ -97,7 +95,6 @@ export function ControlPage({ config, overview, onRefresh, onConnectionError, li
       await updatePondApi(config, {
         nombre: pondForm.nombre.trim(),
         ubicacion: pondForm.ubicacion.trim(),
-        especie: pondForm.especie.trim() || "Por definir",
         volumen_m3: vol,
       });
       setFeedback({ type: "ok", text: "Datos del estanque actualizados correctamente." });
@@ -119,247 +116,281 @@ export function ControlPage({ config, overview, onRefresh, onConnectionError, li
         <div
           className={`rounded-xl border px-4 py-3 text-sm font-medium ${
             feedback.type === "ok"
-              ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-              : "border-rose-200 bg-rose-50 text-rose-800"
+              ? "border-teal-200 bg-teal-50 text-teal-900"
+              : "border-indigo-300 bg-indigo-50 text-indigo-950"
           }`}
         >
           {feedback.text}
         </div>
       )}
 
-      {/* Control de Bomba + Rangos Óptimos */}
+      {/* Control de Bomba Aireadora (Cian) + Rangos Óptimos (Índigo) */}
       <div className="grid gap-6 lg:grid-cols-2">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex items-center gap-2">
-            <Power className="h-5 w-5 text-sky-600" />
-            <h3 className="text-base font-bold text-slate-900">Control de Bomba</h3>
+        <div className="overflow-hidden rounded-2xl border border-slate-200 border-t-4 border-t-cyan-600 bg-white shadow-sm">
+          <div className="flex items-center gap-2.5 border-b border-cyan-100 bg-cyan-50/70 px-5 py-3.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-cyan-600 text-white">
+              <Power className="h-4 w-4" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-slate-900">Control de Bomba Aireadora</h3>
+              <p className="text-xs text-cyan-800">Oxigenación automática por nivel de Oxígeno Disuelto o control manual</p>
+            </div>
           </div>
 
-          <div className="mt-5 grid grid-cols-2 gap-3">
-            <button
-              onClick={() =>
-                askAndRun(
-                  "Cambiar a modo Automático",
-                  "La bomba se encenderá o apagará automáticamente según los rangos óptimos configurados.",
-                  async () => {
-                    await sendControlCommandApi(config, { modo: "AUTO" });
-                    setFeedback({ type: "ok", text: "Solicitud de modo Automático enviada." });
-                  }
-                )
-              }
-              className={`rounded-xl border px-4 py-3 text-sm font-bold transition ${
-                modoActual === "AUTO"
-                  ? "border-sky-600 bg-sky-600 text-white"
-                  : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
-              }`}
-            >
-              Modo Automático
-            </button>
-            <button
-              onClick={() =>
-                askAndRun(
-                  "Cambiar a modo Manual",
-                  "Permite encender o apagar la bomba directamente desde esta pantalla.",
-                  async () => {
-                    await sendControlCommandApi(config, { modo: "MANUAL" });
-                    setFeedback({ type: "ok", text: "Solicitud de modo Manual enviada." });
-                  }
-                )
-              }
-              className={`rounded-xl border px-4 py-3 text-sm font-bold transition ${
-                modoActual === "MANUAL"
-                  ? "border-amber-500 bg-amber-500 text-white"
-                  : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
-              }`}
-            >
-              Modo Manual
-            </button>
-          </div>
-
-          <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
-            <p className="text-xs font-semibold uppercase text-slate-500">Acción Directa sobre la Bomba</p>
-            <div className="mt-3 flex gap-3">
+          <div className="p-5">
+            <div className="grid grid-cols-2 gap-3">
               <button
                 onClick={() =>
                   askAndRun(
-                    "Encender Bomba",
-                    "Se activará el modo Manual y se encenderá la bomba del estanque.",
+                    "Cambiar a modo Automático",
+                    "La bomba aireadora se encenderá automáticamente cuando el Oxígeno Disuelto baje del mínimo óptimo.",
                     async () => {
-                      await sendControlCommandApi(config, { modo: "MANUAL", actuador: true });
-                      setFeedback({ type: "ok", text: "Orden para encender la bomba enviada." });
+                      await sendControlCommandApi(config, { modo: "AUTO" });
+                      setFeedback({ type: "ok", text: "Solicitud de modo Automático enviada." });
                     }
                   )
                 }
-                className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-bold text-white transition ${
-                  actuadorActual ? "bg-emerald-700" : "bg-emerald-600 hover:bg-emerald-700"
+                className={`rounded-xl border px-4 py-3 text-sm font-bold transition ${
+                  modoActual === "AUTO"
+                    ? "border-cyan-600 bg-cyan-600 text-white shadow-sm"
+                    : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-cyan-50"
                 }`}
               >
-                Encender Bomba
+                Modo Automático
               </button>
               <button
                 onClick={() =>
                   askAndRun(
-                    "Apagar Bomba",
-                    "Se activará el modo Manual y se apagará la bomba del estanque.",
+                    "Cambiar a modo Manual",
+                    "Permite encender o apagar la bomba aireadora directamente desde esta pantalla.",
                     async () => {
-                      await sendControlCommandApi(config, { modo: "MANUAL", actuador: false });
-                      setFeedback({ type: "ok", text: "Orden para apagar la bomba enviada." });
+                      await sendControlCommandApi(config, { modo: "MANUAL" });
+                      setFeedback({ type: "ok", text: "Solicitud de modo Manual enviada." });
                     }
                   )
                 }
-                className="flex-1 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-rose-700"
+                className={`rounded-xl border px-4 py-3 text-sm font-bold transition ${
+                  modoActual === "MANUAL"
+                    ? "border-indigo-600 bg-indigo-600 text-white shadow-sm"
+                    : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-indigo-50"
+                }`}
               >
-                Apagar Bomba
+                Modo Manual
               </button>
+            </div>
+
+            <div className="mt-4 rounded-xl border border-cyan-100 bg-cyan-50/40 p-4">
+              <p className="text-xs font-semibold uppercase text-cyan-900">Acción Directa sobre el Aireador</p>
+              <div className="mt-3 flex gap-3">
+                <button
+                  onClick={() =>
+                    askAndRun(
+                      "Encender Bomba Aireadora",
+                      "Se activará el modo Manual y se encenderá la aireación del estanque.",
+                      async () => {
+                        await sendControlCommandApi(config, { modo: "MANUAL", actuador: true });
+                        setFeedback({ type: "ok", text: "Orden para encender la bomba enviada." });
+                      }
+                    )
+                  }
+                  className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-bold text-white transition ${
+                    actuadorActual ? "bg-teal-700 ring-2 ring-teal-300" : "bg-teal-600 hover:bg-teal-700"
+                  }`}
+                >
+                  Encender Aireación
+                </button>
+                <button
+                  onClick={() =>
+                    askAndRun(
+                      "Apagar Bomba Aireadora",
+                      "Se activará el modo Manual y se apagará la aireación del estanque.",
+                      async () => {
+                        await sendControlCommandApi(config, { modo: "MANUAL", actuador: false });
+                        setFeedback({ type: "ok", text: "Orden para apagar la bomba enviada." });
+                      }
+                    )
+                  }
+                  className="flex-1 rounded-xl bg-slate-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-slate-800"
+                >
+                  Apagar Aireación
+                </button>
+              </div>
             </div>
           </div>
         </div>
 
-        {/* Editor de Umbrales (pH y Temperatura) */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="mb-3 flex items-center gap-2">
-            <SlidersHorizontal className="h-5 w-5 text-sky-600" />
-            <h3 className="text-base font-bold text-slate-900">Rangos Óptimos (pH y Temperatura)</h3>
+        {/* Editor de Umbrales (Índigo) */}
+        <div className="overflow-hidden rounded-2xl border border-slate-200 border-t-4 border-t-indigo-600 bg-white shadow-sm">
+          <div className="flex items-center gap-2.5 border-b border-indigo-100 bg-indigo-50/70 px-5 py-3.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white">
+              <SlidersHorizontal className="h-4 w-4" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-slate-900">
+                Rangos Óptimos (pH, Temperatura y Oxígeno)
+              </h3>
+              <p className="text-xs text-indigo-800">Define los límites de alerta y activación de aireación</p>
+            </div>
           </div>
-          <div className="space-y-3">
-            {thresholds.map((t) => (
-              <div
-                key={t.parametro}
-                className="grid grid-cols-12 items-center gap-2 rounded-xl border border-slate-100 bg-slate-50 p-3 text-xs"
-              >
-                <div className="col-span-4 font-semibold text-slate-800">
-                  {PARAM_META[t.parametro].label} ({t.unidad})
-                </div>
-                <input
-                  type="number"
-                  step="any"
-                  value={edits[t.parametro]?.min ?? t.min_optimo}
-                  onChange={(e) =>
-                    setEdits((prev) => ({
-                      ...prev,
-                      [t.parametro]: { min: e.target.value, max: prev[t.parametro]?.max ?? String(t.max_optimo) },
-                    }))
-                  }
-                  className="col-span-3 rounded-lg border border-slate-300 bg-white px-2 py-1.5"
-                  aria-label={`Min ${t.parametro}`}
-                />
-                <input
-                  type="number"
-                  step="any"
-                  value={edits[t.parametro]?.max ?? t.max_optimo}
-                  onChange={(e) =>
-                    setEdits((prev) => ({
-                      ...prev,
-                      [t.parametro]: { min: prev[t.parametro]?.min ?? String(t.min_optimo), max: e.target.value },
-                    }))
-                  }
-                  className="col-span-3 rounded-lg border border-slate-300 bg-white px-2 py-1.5"
-                  aria-label={`Max ${t.parametro}`}
-                />
-                <button
-                  onClick={() => {
-                    const minVal = Number(edits[t.parametro]?.min);
-                    const maxVal = Number(edits[t.parametro]?.max);
-                    askAndRun(
-                      `Guardar rango óptimo de ${PARAM_META[t.parametro].label}`,
-                      `Nuevo rango: ${minVal} a ${maxVal} ${t.unidad}.`,
-                      async () => {
-                        await updateThresholdApi(config, t.parametro as ParameterKey, minVal, maxVal);
-                        setFeedback({
-                          type: "ok",
-                          text: `Rango de ${PARAM_META[t.parametro].label} actualizado.`,
-                        });
+
+          <div className="p-5">
+            <div className="space-y-3">
+              {thresholds.map((t) => {
+                const meta = PARAM_META[t.parametro];
+                return (
+                  <div
+                    key={t.parametro}
+                    className="grid grid-cols-12 items-center gap-2 rounded-xl border border-indigo-100 bg-slate-50/80 p-3 text-xs"
+                  >
+                    <div className="col-span-4">
+                      <span
+                        className={`inline-block rounded-lg border px-2 py-0.5 font-semibold ${meta.badgeClass}`}
+                      >
+                        {meta.label} ({t.unidad})
+                      </span>
+                    </div>
+                    <input
+                      type="number"
+                      step="any"
+                      value={edits[t.parametro]?.min ?? t.min_optimo}
+                      onChange={(e) =>
+                        setEdits((prev) => ({
+                          ...prev,
+                          [t.parametro]: {
+                            min: e.target.value,
+                            max: prev[t.parametro]?.max ?? String(t.max_optimo),
+                          },
+                        }))
                       }
-                    );
-                  }}
-                  className="col-span-2 inline-flex items-center justify-center gap-1 rounded-lg bg-slate-900 px-2 py-1.5 font-semibold text-white hover:bg-slate-800"
-                >
-                  <Save className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ))}
+                      className="col-span-3 rounded-lg border border-slate-300 bg-white px-2 py-1.5"
+                      aria-label={`Min ${t.parametro}`}
+                    />
+                    <input
+                      type="number"
+                      step="any"
+                      value={edits[t.parametro]?.max ?? t.max_optimo}
+                      onChange={(e) =>
+                        setEdits((prev) => ({
+                          ...prev,
+                          [t.parametro]: {
+                            min: prev[t.parametro]?.min ?? String(t.min_optimo),
+                            max: e.target.value,
+                          },
+                        }))
+                      }
+                      className="col-span-3 rounded-lg border border-slate-300 bg-white px-2 py-1.5"
+                      aria-label={`Max ${t.parametro}`}
+                    />
+                    <button
+                      onClick={() => {
+                        const minVal = Number(edits[t.parametro]?.min);
+                        const maxVal = Number(edits[t.parametro]?.max);
+                        askAndRun(
+                          `Guardar rango óptimo de ${meta.label}`,
+                          `Nuevo rango: ${minVal} a ${maxVal} ${t.unidad}.`,
+                          async () => {
+                            await updateThresholdApi(config, t.parametro as ParameterKey, minVal, maxVal);
+                            setFeedback({
+                              type: "ok",
+                              text: `Rango de ${meta.label} actualizado.`,
+                            });
+                          }
+                        );
+                      }}
+                      className="col-span-2 inline-flex items-center justify-center gap-1 rounded-lg bg-indigo-600 px-2 py-1.5 font-semibold text-white hover:bg-indigo-700"
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+            <p className="mt-3 text-xs text-slate-500">
+              Límites físicos: pH 0.0–14.0, Temperatura -5.0–60.0 °C y Oxígeno Disuelto 0.0–20.0 mg/L.
+            </p>
           </div>
-          <p className="mt-3 text-xs text-slate-500">
-            Rango físico permitido: pH 0.0–14.0 y Temperatura -5.0–60.0 °C.
-          </p>
         </div>
       </div>
 
-      {/* Datos del Estanque (especie configurable, ubicación Chame) */}
-      <form onSubmit={handleSavePond} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="mb-3 flex items-center gap-2">
-          <MapPin className="h-5 w-5 text-sky-600" />
+      {/* Datos del Estanque (Teal, sin especie) */}
+      <form
+        onSubmit={handleSavePond}
+        className="overflow-hidden rounded-2xl border border-slate-200 border-t-4 border-t-teal-600 bg-white shadow-sm"
+      >
+        <div className="flex items-center gap-2.5 border-b border-teal-100 bg-teal-50/70 px-5 py-3.5">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-600 text-white">
+            <MapPin className="h-4 w-4" />
+          </div>
           <div>
             <h3 className="text-base font-bold text-slate-900">Datos del Estanque</h3>
-            <p className="text-xs text-slate-500">
-              Personaliza el nombre, ubicación, especie cultivada y volumen del estanque.
+            <p className="text-xs text-teal-800">
+              Administra el nombre, ubicación y volumen del estanque monitoreado.
             </p>
           </div>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <div>
-            <label className="block text-xs font-semibold uppercase text-slate-500">Nombre</label>
-            <input
-              type="text"
-              required
-              minLength={2}
-              value={pondForm.nombre}
-              onChange={(e) => setPondForm((f) => ({ ...f, nombre: e.target.value }))}
-              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-            />
+        <div className="p-5">
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-500">Nombre</label>
+              <input
+                type="text"
+                required
+                minLength={2}
+                value={pondForm.nombre}
+                onChange={(e) => setPondForm((f) => ({ ...f, nombre: e.target.value }))}
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-200"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-500">Ubicación</label>
+              <input
+                type="text"
+                required
+                minLength={2}
+                value={pondForm.ubicacion}
+                onChange={(e) => setPondForm((f) => ({ ...f, ubicacion: e.target.value }))}
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-200"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-500">Volumen (m³)</label>
+              <input
+                type="number"
+                required
+                step="any"
+                min={1}
+                value={pondForm.volumen_m3}
+                onChange={(e) => setPondForm((f) => ({ ...f, volumen_m3: e.target.value }))}
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-200"
+              />
+            </div>
           </div>
-          <div>
-            <label className="block text-xs font-semibold uppercase text-slate-500">Ubicación</label>
-            <input
-              type="text"
-              required
-              minLength={2}
-              value={pondForm.ubicacion}
-              onChange={(e) => setPondForm((f) => ({ ...f, ubicacion: e.target.value }))}
-              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold uppercase text-slate-500">Especie</label>
-            <input
-              type="text"
-              required
-              minLength={2}
-              value={pondForm.especie}
-              onChange={(e) => setPondForm((f) => ({ ...f, especie: e.target.value }))}
-              placeholder="Por definir"
-              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold uppercase text-slate-500">Volumen (m³)</label>
-            <input
-              type="number"
-              required
-              step="any"
-              min={1}
-              value={pondForm.volumen_m3}
-              onChange={(e) => setPondForm((f) => ({ ...f, volumen_m3: e.target.value }))}
-              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-        </div>
 
-        <div className="mt-4 flex justify-end">
-          <button
-            type="submit"
-            className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-bold text-white hover:bg-sky-700"
-          >
-            <Save className="h-3.5 w-3.5" /> Guardar Datos del Estanque
-          </button>
+          <div className="mt-4 flex justify-end">
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-teal-600 px-4 py-2 text-xs font-bold text-white hover:bg-teal-700"
+            >
+              <Save className="h-3.5 w-3.5" /> Guardar Datos del Estanque
+            </button>
+          </div>
         </div>
       </form>
 
-      {/* Historial de acciones del operador */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h3 className="mb-3 text-base font-bold text-slate-900">Últimas Acciones Enviadas</h3>
-        <div className="overflow-x-auto">
+      {/* Historial de acciones del operador (Slate) */}
+      <div className="overflow-hidden rounded-2xl border border-slate-200 border-t-4 border-t-slate-600 bg-white shadow-sm">
+        <div className="flex items-center gap-2.5 border-b border-slate-200 bg-slate-100/80 px-5 py-3.5">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-700 text-white">
+            <History className="h-4 w-4" />
+          </div>
+          <div>
+            <h3 className="text-base font-bold text-slate-900">Últimas Acciones Enviadas</h3>
+            <p className="text-xs text-slate-600">Registro reciente de cambios de modo, aireación y umbrales</p>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto p-5">
           <table className="min-w-full divide-y divide-slate-200 text-xs">
             <thead className="bg-slate-50 text-left uppercase text-slate-500">
               <tr>
@@ -376,17 +407,17 @@ export function ControlPage({ config, overview, onRefresh, onConnectionError, li
                     {c.tipo_orden === "ACTUALIZAR_UMBRALES"
                       ? "Actualización de rango óptimo"
                       : c.tipo_orden === "CONTROL_ACTUADOR"
-                      ? "Control de bomba"
+                      ? "Control de bomba aireadora"
                       : "Cambio de modo"}
                   </td>
                   <td className="px-3 py-2">
                     <span
                       className={`rounded-full px-2 py-0.5 font-bold ${
                         c.estado === "APLICADA"
-                          ? "bg-emerald-100 text-emerald-700"
+                          ? "bg-teal-100 text-teal-800"
                           : c.estado === "ENVIADA"
-                          ? "bg-sky-100 text-sky-700"
-                          : "bg-rose-100 text-rose-700"
+                          ? "bg-sky-100 text-sky-800"
+                          : "bg-indigo-100 text-indigo-800"
                       }`}
                     >
                       {c.estado === "APLICADA"
@@ -413,7 +444,7 @@ export function ControlPage({ config, overview, onRefresh, onConnectionError, li
       {/* Modal Confirmación */}
       {confirmAction && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
             <h4 className="text-base font-bold text-slate-900">{confirmAction.title}</h4>
             <p className="mt-2 text-sm text-slate-600">{confirmAction.detail}</p>
             <div className="mt-5 flex justify-end gap-2">

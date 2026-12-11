@@ -56,11 +56,10 @@ def build_aquaculture_pdf_bytes(
     pdf.set_font("Helvetica", "", 9)
     pond_name = estanque.nombre if estanque else "Estanque #1 - Chame"
     ubicacion = estanque.ubicacion if estanque else "Chame, Panamá Oeste, Panamá"
-    especie = estanque.especie if estanque else "Por definir"
     pdf.cell(
         0,
         5,
-        _latin1_safe(f"{pond_name} | {ubicacion} | Especie: {especie}"),
+        _latin1_safe(f"{pond_name} | {ubicacion}"),
         new_x=XPos.LMARGIN,
         new_y=YPos.NEXT,
     )
@@ -124,7 +123,7 @@ def build_aquaculture_pdf_bytes(
     # Tabla estadistica
     pdf.set_x(pdf.l_margin)
     pdf.set_font("Helvetica", "B", 11)
-    pdf.cell(0, 6, _latin1_safe("3. Resumen Estadistico (pH y Temperatura)"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.cell(0, 6, _latin1_safe("3. Resumen Estadistico (pH, Temperatura y Oxigeno Disuelto)"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     headers = ["Parametro", "Optimo", "Prom.", "Med.", "Min / Max", "Desv.", "Cumpl."]
     widths = [34, 28, 22, 22, 34, 22, 28]
     pdf.set_fill_color(226, 232, 240)

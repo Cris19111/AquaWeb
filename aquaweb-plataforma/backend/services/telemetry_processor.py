@@ -38,6 +38,7 @@ logger = logging.getLogger("aquaweb.telemetry")
 PARAM_FIELD_MAP: dict[str, str] = {
     "ph": "ph",
     "temperatura": "temperatura_c",
+    "oxigeno": "oxigeno_mg_l",
 }
 
 
@@ -192,12 +193,15 @@ def seed_demo_history_if_empty(db: Session, client_id_mqtt: str) -> dict[str, in
             ph_val -= 1.45
 
         temp_val = 27.05 + 2.15 * math.sin(day_phase - 1.6) + ((idx % 5) - 2) * 0.08
+        oxigeno_val = 6.70 + 1.15 * math.sin(day_phase - 1.5) + ((idx % 5) - 2) * 0.06
         if 134 <= idx <= 136:
             temp_val += 1.95
+            oxigeno_val -= 2.35
 
         ph_val = round(max(0.0, min(14.0, ph_val)), 2)
         temp_val = round(max(-5.0, min(60.0, temp_val)), 2)
-        act_val = ph_val < 6.5 or ph_val > 9.5 or temp_val < 20.0 or temp_val > 30.0
+        oxigeno_val = round(max(0.0, min(20.0, oxigeno_val)), 2)
+        act_val = oxigeno_val < 5.0
         calidad = "SOSPECHOSA" if idx in (90, 91) else "VALIDA"
 
         rows.append(
@@ -205,6 +209,7 @@ def seed_demo_history_if_empty(db: Session, client_id_mqtt: str) -> dict[str, in
                 dispositivo_id=device.id,
                 ph=ph_val,
                 temperatura_c=temp_val,
+                oxigeno_mg_l=oxigeno_val,
                 actuador_estado=act_val,
                 modo_operacion="AUTO",
                 calidad_dato=calidad,
@@ -356,8 +361,8 @@ class TelemetryProcessor:
         self.frozen_cycles = frozen_cycles or settings.frozen_sensor_cycles
         self.resolve_cycles = resolve_cycles or settings.alert_resolve_cycles
 
-        # Historial corto en memoria por dispositivo para detectar congelamiento y saltos (pH, Temp)
-        self._recent_vectors: dict[str, deque[tuple[float, float]]] = defaultdict(
+        # Historial corto en memoria por dispositivo para detectar congelamiento y saltos (pH, Temp, DO)
+        self._recent_vectors: dict[str, deque[tuple[float, float, float]]] = defaultdict(
             lambda: deque(maxlen=max(self.frozen_cycles, 5))
         )
         self._last_reading_meta: dict[str, tuple[datetime, dict[str, float]]] = {}
@@ -404,9 +409,9 @@ class TelemetryProcessor:
         payload: TelemetryPayloadIn,
         now: datetime,
     ) -> tuple[str, list[tuple[str, str, float]]]:
-        """Detecta sensor congelado (N ciclos idénticos) y saltos abruptos improbables en pH/Temp."""
+        """Detecta sensor congelado (N ciclos idénticos) y saltos abruptos improbables en pH/Temp/DO."""
         faults: list[tuple[str, str, float]] = []
-        vec = (payload.ph, payload.temperatura_c)
+        vec = (payload.ph, payload.temperatura_c, payload.oxigeno_mg_l)
         history = self._recent_vectors[device_key]
         history.append(vec)
 
@@ -415,7 +420,7 @@ class TelemetryProcessor:
                 (
                     "sensor_congelado",
                     f"Valores exactamente idénticos durante {self.frozen_cycles} ciclos consecutivos "
-                    f"(pH={payload.ph}, Temp={payload.temperatura_c} °C).",
+                    f"(pH={payload.ph}, Temp={payload.temperatura_c} °C, DO={payload.oxigeno_mg_l} mg/L).",
                     payload.ph,
                 )
             )
@@ -423,6 +428,7 @@ class TelemetryProcessor:
         current_map = {
             "ph": payload.ph,
             "temperatura": payload.temperatura_c,
+            "oxigeno": payload.oxigeno_mg_l,
         }
         prev = self._last_reading_meta.get(device_key)
         if prev is not None:
@@ -569,6 +575,7 @@ class TelemetryProcessor:
             dispositivo_id=device.id,
             ph=payload.ph,
             temperatura_c=payload.temperatura_c,
+            oxigeno_mg_l=payload.oxigeno_mg_l,
             actuador_estado=payload.actuador_estado,
             modo_operacion=payload.modo_operacion,
             calidad_dato=calidad_dato,
@@ -606,6 +613,7 @@ class TelemetryProcessor:
                 "dispositivo_id": device.id,
                 "ph": lectura.ph,
                 "temperatura_c": lectura.temperatura_c,
+                "oxigeno_mg_l": lectura.oxigeno_mg_l,
                 "actuador_estado": lectura.actuador_estado,
                 "modo_operacion": lectura.modo_operacion,
                 "calidad_dato": lectura.calidad_dato,

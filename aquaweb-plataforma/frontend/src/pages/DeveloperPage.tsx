@@ -49,40 +49,46 @@ interface Props {
 
 const LAB_SCENARIOS: Array<{ id: LaboratoryScenario; label: string; desc: string; tone: string }> = [
   {
+    id: "hipoxia_critica",
+    label: "Hipoxia Crítica (DO 3.15 mg/L)",
+    desc: "Oxígeno < 5.0 mg/L -> Bomba Aireadora ON",
+    tone: "border-teal-300 bg-teal-50 text-teal-900 hover:bg-teal-100",
+  },
+  {
     id: "acidez_critica",
     label: "Acidez Crítica (pH 5.15)",
-    desc: "Alerta crítica + actuador ON",
-    tone: "border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100",
+    desc: "Alerta crítica de pH (bomba por DO)",
+    tone: "border-indigo-200 bg-indigo-50 text-indigo-900 hover:bg-indigo-100",
   },
   {
     id: "alcalinidad_alta",
     label: "Alcalinidad Alta (pH 10.45)",
-    desc: "Riesgo NH3 tóxico + actuador ON",
-    tone: "border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100",
+    desc: "Riesgo NH3 tóxico",
+    tone: "border-indigo-200 bg-indigo-50 text-indigo-900 hover:bg-indigo-100",
   },
   {
     id: "estres_termico",
     label: "Estrés Térmico (33.8 °C)",
     desc: "Supera 30.0 °C óptimo",
-    tone: "border-orange-200 bg-orange-50 text-orange-800 hover:bg-orange-100",
+    tone: "border-sky-200 bg-sky-50 text-sky-900 hover:bg-sky-100",
   },
   {
     id: "frio_extremo",
     label: "Descenso Térmico (16.5 °C)",
     desc: "Por debajo de 20.0 °C óptimo",
-    tone: "border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100",
+    tone: "border-sky-200 bg-sky-50 text-sky-900 hover:bg-sky-100",
   },
   {
     id: "sonda_congelada",
     label: "Sonda Congelada",
     desc: "5 lecturas idénticas -> SOSPECHOSA",
-    tone: "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100",
+    tone: "border-slate-300 bg-slate-100 text-slate-800 hover:bg-slate-200",
   },
   {
     id: "salto_abrupto",
     label: "Salto Abrupto ΔpH",
     desc: "Salto > 2.5 pH en 5 s -> SOSPECHOSA",
-    tone: "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100",
+    tone: "border-slate-300 bg-slate-100 text-slate-800 hover:bg-slate-200",
   },
   {
     id: "trama_corrupta",
@@ -94,7 +100,7 @@ const LAB_SCENARIOS: Array<{ id: LaboratoryScenario; label: string; desc: string
     id: "silencio_sin_datos",
     label: "Silencio (SIN_DATOS)",
     desc: "Transición a SIN_DATOS",
-    tone: "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100",
+    tone: "border-cyan-200 bg-cyan-50 text-cyan-900 hover:bg-cyan-100",
   },
 ];
 
@@ -333,34 +339,35 @@ export function DeveloperPage({
 
           <div className="grid grid-cols-2 gap-2 text-xs">
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
-              <p className="font-mono font-bold text-sky-700">GPIO 21/22 (Wokwi: 34)</p>
+              <p className="font-mono font-bold text-sky-700">GPIO 34 (ADC pH)</p>
               <p className="text-slate-600">
                 {PARAM_META.ph.sensor}: {latest ? `${latest.ph.toFixed(2)} pH` : "—"}
               </p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
-              <p className="font-mono font-bold text-orange-700">GPIO 15 (1-Wire / DHT22)</p>
+              <p className="font-mono font-bold text-indigo-700">GPIO 15 (1-Wire / DHT22)</p>
               <p className="text-slate-600">
                 {PARAM_META.temperatura.sensor}: {latest ? `${latest.temperatura_c.toFixed(2)} °C` : "—"}
               </p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
-              <p className="font-mono font-bold text-rose-700">GPIO 2 (Relé JESSINIE + LED Rojo)</p>
+              <p className="font-mono font-bold text-teal-700">GPIO 35 (ADC Oxígeno DO)</p>
               <p className="text-slate-600">
-                Bomba DaToo: {overview?.dispositivo.actuador_activo ? "ACTIVA (HIGH)" : "INACTIVA (LOW)"}
+                {PARAM_META.oxigeno.sensor}: {latest ? `${latest.oxigeno_mg_l.toFixed(2)} mg/L` : "—"}
               </p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
-              <p className="font-mono font-bold text-blue-700">GPIO 5 (LED Azul) / GPIO 4</p>
+              <p className="font-mono font-bold text-cyan-700">GPIO 2 (Relé) / GPIO 5 &amp; 4</p>
               <p className="text-slate-600">
-                Enlace: {overview?.dispositivo.estado_conexion || "—"} · IRQ Bypass 250 ms
+                Aireador (DO&lt;min): {overview?.dispositivo.actuador_activo ? "ACTIVO" : "INACTIVO"} ·{" "}
+                {overview?.dispositivo.estado_conexion || "—"}
               </p>
             </div>
           </div>
 
           <div className="mt-3 rounded-xl bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
             <ShieldCheck className="mr-1 inline h-3.5 w-3.5 text-sky-600" />
-            Hardware activo exclusivamente: AITRIP ESP32 + pH PH0-14/ADS1115 (DuvinDD) + DROK DS18B20. Sin variables no instrumentadas (TDS/EC/Salinidad eliminadas).
+            Hardware activo: AITRIP ESP32 + pH (GPIO 34) + Oxígeno Disuelto DO (GPIO 35, activa aireación en AUTO) + Temperatura (GPIO 15).
           </div>
         </div>
       </div>

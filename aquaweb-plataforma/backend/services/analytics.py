@@ -78,10 +78,11 @@ def _classify_pearson(r: float) -> tuple[str, str, str]:
 def compute_deterministic_diagnosis(
     ph: float | None,
     temp: float | None,
+    oxigeno: float | None,
     umbrales: dict[str, UmbralParametro],
 ) -> DeterministicDiagnosisOut:
-    """Genera diagnóstico determinístico de calidad de agua basado en pH y Temperatura."""
-    if ph is None or temp is None:
+    """Genera diagnóstico determinístico de calidad de agua basado en pH, Temperatura y Oxígeno Disuelto."""
+    if ph is None or temp is None or oxigeno is None:
         return DeterministicDiagnosisOut(
             nivel="ADVERTENCIA",
             resumen="Sin lecturas recientes suficientes para evaluar el estado del estanque.",
@@ -91,10 +92,13 @@ def compute_deterministic_diagnosis(
 
     u_ph = umbrales.get("ph")
     u_temp = umbrales.get("temperatura")
+    u_do = umbrales.get("oxigeno")
     ph_min = float(u_ph.min_optimo) if u_ph else 6.5
     ph_max = float(u_ph.max_optimo) if u_ph else 9.5
     t_min = float(u_temp.min_optimo) if u_temp else 20.0
     t_max = float(u_temp.max_optimo) if u_temp else 30.0
+    do_min = float(u_do.min_optimo) if u_do else 5.0
+    do_max = float(u_do.max_optimo) if u_do else 9.0
 
     reglas: list[str] = []
     recomendaciones: list[str] = []
@@ -107,13 +111,29 @@ def compute_deterministic_diagnosis(
 
     ph_span = max(ph_max - ph_min, 0.1)
     t_span = max(t_max - t_min, 0.1)
+    do_span = max(do_max - do_min, 0.1)
+
+    if oxigeno < do_min:
+        sev = "CRITICO" if (do_min - oxigeno) >= 0.15 * do_span else "ADVERTENCIA"
+        _escalate(sev)
+        reglas.append(f"HIPOXIA_OXIGENO ({oxigeno:.2f} < {do_min:.2f} mg/L)")
+        recomendaciones.append(
+            "Oxígeno disuelto bajo: activar la bomba aireadora para oxigenar el agua hasta recuperar el mínimo óptimo."
+        )
+    elif oxigeno > do_max:
+        sev = "ADVERTENCIA"
+        _escalate(sev)
+        reglas.append(f"SOBRESATURACION_OXIGENO ({oxigeno:.2f} > {do_max:.2f} mg/L)")
+        recomendaciones.append(
+            "Sobresaturación de oxígeno detectada: revisar floración algal o calibración de la sonda de oxígeno disuelto."
+        )
 
     if ph < ph_min:
         sev = "CRITICO" if (ph_min - ph) >= 0.15 * ph_span else "ADVERTENCIA"
         _escalate(sev)
         reglas.append(f"ACIDEZ_PH ({ph:.2f} < {ph_min:.2f})")
         recomendaciones.append(
-            "Acidificación detectada: activar aireación/recirculación y dosificar cal agrícola o bicarbonato para estabilizar alcalinidad."
+            "Acidificación detectada: dosificar cal agrícola o bicarbonato para estabilizar la alcalinidad del estanque."
         )
     elif ph > ph_max:
         sev = "CRITICO" if (ph - ph_max) >= 0.15 * ph_span else "ADVERTENCIA"
@@ -128,29 +148,29 @@ def compute_deterministic_diagnosis(
         _escalate(sev)
         reglas.append(f"ESTRES_TERMICO ({temp:.2f} > {t_max:.2f} °C)")
         recomendaciones.append(
-            "Estrés térmico superficial: mantener bomba/aireador activo para oxigenación y reducir ración de alimento en pico solar."
+            "Temperatura elevada: vigilar demanda de oxígeno y reducir ración de alimento en las horas de mayor radiación."
         )
     elif temp < t_min:
         sev = "CRITICO" if (t_min - temp) >= 0.15 * t_span else "ADVERTENCIA"
         _escalate(sev)
         reglas.append(f"DESCENSO_TERMICO ({temp:.2f} < {t_min:.2f} °C)")
         recomendaciones.append(
-            "Descenso térmico detectado: monitorear comportamiento del cultivo y ajustar la tasa de alimentación según la temperatura."
+            "Descenso térmico detectado: ajustar la tasa de alimentación según la temperatura del agua."
         )
 
     if not reglas:
         reglas.append("RANGO_OPTIMO_ESTABLE")
         resumen = (
             f"Estanque estable dentro del rango óptimo configurado "
-            f"(pH {ph:.2f} [{ph_min:.1f}–{ph_max:.1f}], Temp {temp:.2f} °C [{t_min:.1f}–{t_max:.1f}])."
+            f"(pH {ph:.2f}, Temp {temp:.2f} °C, Oxígeno {oxigeno:.2f} mg/L)."
         )
         recomendaciones.append(
-            "Continuar con el monitoreo periódico y calibración preventiva de las sondas de pH y temperatura."
+            "Continuar con el monitoreo periódico y calibración preventiva de las sondas de pH, temperatura y oxígeno disuelto."
         )
     else:
         resumen = (
             f"Condición {nivel}: {', '.join(reglas)}. "
-            f"Lectura actual pH={ph:.2f} y Temp={temp:.2f} °C."
+            f"Lectura actual pH={ph:.2f}, Temp={temp:.2f} °C, DO={oxigeno:.2f} mg/L."
         )
 
     return DeterministicDiagnosisOut(
@@ -243,6 +263,7 @@ def aggregate_readings(
                 "dispositivo_id": r.dispositivo_id,
                 "ph": round(float(r.ph), 2),
                 "temperatura_c": round(float(r.temperatura_c), 2),
+                "oxigeno_mg_l": round(float(r.oxigeno_mg_l), 2),
                 "actuador_estado": bool(r.actuador_estado),
                 "modo_operacion": r.modo_operacion,
                 "calidad_dato": r.calidad_dato,
@@ -270,6 +291,7 @@ def aggregate_readings(
                 "dispositivo_id": group[-1].dispositivo_id,
                 "ph": round(sum(float(x.ph) for x in group) / n, 2),
                 "temperatura_c": round(sum(float(x.temperatura_c) for x in group) / n, 2),
+                "oxigeno_mg_l": round(sum(float(x.oxigeno_mg_l) for x in group) / n, 2),
                 "actuador_estado": any(x.actuador_estado for x in group),
                 "modo_operacion": group[-1].modo_operacion,
                 "calidad_dato": "SOSPECHOSA" if any(x.calidad_dato == "SOSPECHOSA" for x in group) else "VALIDA",
@@ -320,9 +342,14 @@ def compute_descriptive_analytics(
 
     for param, field_name in PARAM_FIELD_MAP.items():
         u = umbrales.get(param)
-        min_opt = float(u.min_optimo) if u else (6.5 if param == "ph" else 20.0)
-        max_opt = float(u.max_optimo) if u else (9.5 if param == "ph" else 30.0)
-        unidad = u.unidad if u else ("pH" if param == "ph" else "°C")
+        default_bounds = (
+            (6.5, 9.5, "pH")
+            if param == "ph"
+            else ((20.0, 30.0, "°C") if param == "temperatura" else (5.0, 9.0, "mg/L"))
+        )
+        min_opt = float(u.min_optimo) if u else default_bounds[0]
+        max_opt = float(u.max_optimo) if u else default_bounds[1]
+        unidad = u.unidad if u else default_bounds[2]
         values = [float(getattr(r, field_name)) for r in readings]
 
         if not values:
@@ -415,6 +442,7 @@ def compute_descriptive_analytics(
     diagnostico = compute_deterministic_diagnosis(
         float(last_reading.ph) if last_reading else None,
         float(last_reading.temperatura_c) if last_reading else None,
+        float(last_reading.oxigeno_mg_l) if last_reading else None,
         umbrales,
     )
 

@@ -131,7 +131,7 @@ export async function fetchOverview(cfg: ServerConfig): Promise<OverviewResponse
 
 export async function updatePondApi(
   cfg: ServerConfig,
-  payload: Partial<Pick<Estanque, "nombre" | "ubicacion" | "especie" | "volumen_m3">>
+  payload: Partial<Pick<Estanque, "nombre" | "ubicacion" | "volumen_m3">>
 ): Promise<Estanque> {
   return await fetchJson<Estanque>(cfg, "/api/pond", {
     method: "PATCH",

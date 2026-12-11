@@ -1,10 +1,11 @@
-export type ParameterKey = "ph" | "temperatura";
+export type ParameterKey = "ph" | "temperatura" | "oxigeno";
 
 export type LaboratoryScenario =
   | "acidez_critica"
   | "alcalinidad_alta"
   | "estres_termico"
   | "frio_extremo"
+  | "hipoxia_critica"
   | "sonda_congelada"
   | "salto_abrupto"
   | "trama_corrupta"
@@ -16,7 +17,6 @@ export interface Estanque {
   id: number;
   nombre: string;
   ubicacion: string;
-  especie: string;
   volumen_m3: number;
 }
 
@@ -37,6 +37,7 @@ export interface TelemetryReading {
   dispositivo_id?: number;
   ph: number;
   temperatura_c: number;
+  oxigeno_mg_l: number;
   actuador_estado: boolean;
   modo_operacion: "AUTO" | "MANUAL";
   calidad_dato: "VALIDA" | "SOSPECHOSA";

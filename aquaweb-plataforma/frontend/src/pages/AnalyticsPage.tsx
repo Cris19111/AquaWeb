@@ -65,7 +65,7 @@ export function AnalyticsPage({ config, onConnectionError }: Props) {
         <div>
           <h2 className="text-lg font-bold text-slate-900">Estadísticas del Estanque</h2>
           <p className="text-xs text-slate-500">
-            Resumen de comportamiento de pH y Temperatura, horarios con más variaciones y distribución de valores.
+            Resumen de pH, Temperatura y Oxígeno Disuelto, horarios con más variaciones y distribución de valores.
           </p>
         </div>
         <div className="flex gap-1.5">
@@ -83,19 +83,19 @@ export function AnalyticsPage({ config, onConnectionError }: Props) {
         </div>
       </div>
 
-      {/* KPIs limpios para usuario final */}
+      {/* KPIs en tonos fríos */}
       <div className="grid gap-4 sm:grid-cols-3">
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="rounded-2xl border border-slate-200 border-t-4 border-t-teal-600 bg-white p-4 shadow-sm">
           <p className="text-xs font-semibold uppercase text-slate-500">Estabilidad del Agua</p>
-          <p className="mt-2 text-3xl font-bold text-emerald-600">{data.indice_salud_pct}%</p>
+          <p className="mt-2 text-3xl font-bold text-teal-700">{data.indice_salud_pct}%</p>
           <p className="text-xs text-slate-500">Tiempo dentro del rango óptimo</p>
         </div>
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="rounded-2xl border border-slate-200 border-t-4 border-t-sky-600 bg-white p-4 shadow-sm">
           <p className="text-xs font-semibold uppercase text-slate-500">Tiempo Conectado</p>
-          <p className="mt-2 text-3xl font-bold text-sky-600">{data.uptime_pct}%</p>
+          <p className="mt-2 text-3xl font-bold text-sky-700">{data.uptime_pct}%</p>
           <p className="text-xs text-slate-500">Disponibilidad del monitoreo</p>
         </div>
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="rounded-2xl border border-slate-200 border-t-4 border-t-indigo-600 bg-white p-4 shadow-sm">
           <p className="text-xs font-semibold uppercase text-slate-500">Lecturas Analizadas</p>
           <p className="mt-2 text-3xl font-bold text-slate-900">{data.total_lecturas}</p>
           <p className="text-xs text-slate-500">Registros del periodo seleccionado</p>
@@ -132,7 +132,7 @@ export function AnalyticsPage({ config, onConnectionError }: Props) {
                     <div className="h-2 w-20 overflow-hidden rounded-full bg-slate-200">
                       <div
                         className={`h-full ${
-                          p.cumplimiento_pct >= 90 ? "bg-emerald-500" : p.cumplimiento_pct >= 75 ? "bg-amber-500" : "bg-rose-500"
+                          p.cumplimiento_pct >= 90 ? "bg-teal-600" : p.cumplimiento_pct >= 75 ? "bg-sky-600" : "bg-indigo-600"
                         }`}
                         style={{ width: `${p.cumplimiento_pct}%` }}
                       />
@@ -187,7 +187,7 @@ export function AnalyticsPage({ config, onConnectionError }: Props) {
                 <XAxis dataKey="franja" tick={{ fontSize: 11 }} />
                 <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
                 <Tooltip />
-                <Bar dataKey="violaciones" name="Eventos" fill="#f59e0b" radius={[6, 6, 0, 0]} />
+                <Bar dataKey="violaciones" name="Eventos" fill="#4f46e5" radius={[6, 6, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>

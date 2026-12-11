@@ -98,7 +98,7 @@ class UmbralParametro(Base):
     __table_args__ = (
         UniqueConstraint("estanque_id", "parametro", name="uq_umbral_estanque_parametro"),
         CheckConstraint(
-            "parametro IN ('ph', 'temperatura')",
+            "parametro IN ('ph', 'temperatura', 'oxigeno')",
             name="chk_umbral_parametro",
         ),
         CheckConstraint(
@@ -115,6 +115,7 @@ class LecturaTelemetria(Base):
     dispositivo_id: Mapped[int] = mapped_column(ForeignKey("dispositivos.id", ondelete="CASCADE"), nullable=False)
     ph: Mapped[float] = mapped_column(Float, nullable=False)
     temperatura_c: Mapped[float] = mapped_column(Float, nullable=False)
+    oxigeno_mg_l: Mapped[float] = mapped_column(Float, nullable=False, default=6.5)
     actuador_estado: Mapped[bool] = mapped_column(Boolean, nullable=False)
     modo_operacion: Mapped[str] = mapped_column(String(10), nullable=False)
     calidad_dato: Mapped[str] = mapped_column(String(15), nullable=False, default="VALIDA")
@@ -127,6 +128,7 @@ class LecturaTelemetria(Base):
         Index("idx_lecturas_dispositivo_recibido", "dispositivo_id", recibido_en.desc()),
         CheckConstraint("ph >= 0.0 AND ph <= 14.0", name="chk_tel_ph"),
         CheckConstraint("temperatura_c >= -5.0 AND temperatura_c <= 60.0", name="chk_tel_temp"),
+        CheckConstraint("oxigeno_mg_l >= 0.0 AND oxigeno_mg_l <= 20.0", name="chk_tel_do"),
         CheckConstraint("modo_operacion IN ('AUTO', 'MANUAL')", name="chk_tel_modo"),
         CheckConstraint("calidad_dato IN ('VALIDA', 'SOSPECHOSA')", name="chk_tel_calidad"),
     )

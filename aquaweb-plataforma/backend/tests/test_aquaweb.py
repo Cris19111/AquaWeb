@@ -113,6 +113,7 @@ def _valid_payload(**overrides) -> bytes:
         "device_id": "estanque-01",
         "ph": 7.85,
         "temperatura_c": 26.5,
+        "oxigeno_mg_l": 6.8,
         "actuador_estado": False,
         "modo_operacion": "AUTO",
     }
@@ -139,6 +140,7 @@ def test_telemetry_validation_valid_and_rejected(test_session_factory: sessionma
         _valid_payload(ph=-2.0),
         _valid_payload(ph=19.0),
         _valid_payload(temperatura_c=200.0),
+        _valid_payload(oxigeno_mg_l=25.0),
         _valid_payload(ph=True),
     ]
     for bad in invalid_cases:
@@ -288,9 +290,8 @@ def test_fastapi_endpoints_auth_and_validation(api_client: TestClient, test_sess
     assert ov.status_code == 200
     ov_json = ov.json()
     assert ov_json["dispositivo"]["client_id_mqtt"] == "estanque-01"
-    assert ov_json["estanque"]["especie"] == "Por definir"
     assert "Chame" in ov_json["estanque"]["ubicacion"]
-    assert len(ov_json["umbrales"]) == 2
+    assert len(ov_json["umbrales"]) == 3
 
     assert api_client.post("/api/commands", json={"modo": "MANUAL", "actuador": True}).status_code == 401
     assert (
@@ -374,6 +375,9 @@ def test_laboratory_scenarios_diagnosis_correlations_and_bulk_alerts(
 
     r_heat = api_client.post("/api/simulate/scenario", headers=headers, json={"escenario": "estres_termico"})
     assert r_heat.status_code == 200
+
+    r_hyp = api_client.post("/api/simulate/scenario", headers=headers, json={"escenario": "hipoxia_critica"})
+    assert r_hyp.status_code == 200
 
     r_bad = api_client.post("/api/simulate/scenario", headers=headers, json={"escenario": "trama_corrupta"})
     assert r_bad.status_code == 200
@@ -549,7 +553,7 @@ def test_update_pond_info_and_strict_two_parameters(api_client: TestClient):
         for legacy_key in ("tds_ppm", "ec_ppm", "salinidad_ppm"):
             assert legacy_key not in ov_before["ultima_lectura"]
 
-    assert api_client.patch("/api/pond", json={"especie": "Tilapia"}).status_code == 401
+    assert api_client.patch("/api/pond", json={"nombre": "Otro"}).status_code == 401
 
     res_patch = api_client.patch(
         "/api/pond",
@@ -557,14 +561,12 @@ def test_update_pond_info_and_strict_two_parameters(api_client: TestClient):
         json={
             "nombre": "Estanque Chame Norte",
             "ubicacion": "Chame, Panamá Oeste, Panamá",
-            "especie": "Tilapia",
             "volumen_m3": 5200.0,
         },
     )
     assert res_patch.status_code == 200
     body = res_patch.json()
     assert body["nombre"] == "Estanque Chame Norte"
-    assert body["especie"] == "Tilapia"
     assert body["volumen_m3"] == 5200.0
 
 

@@ -22,13 +22,14 @@ def _validate_strict_finite_number(value: Any, field_name: str, lo: float, hi: f
 
 
 class TelemetryPayloadIn(BaseModel):
-    """Valida tramas MQTT entrantes (pH y Temperatura activos)."""
+    """Valida tramas MQTT entrantes (pH, Temperatura y Oxígeno Disuelto)."""
 
     model_config = ConfigDict(extra="ignore")
 
     device_id: str | None = None
     ph: Any
     temperatura_c: Any
+    oxigeno_mg_l: Any = 6.5
     actuador_estado: bool
     modo_operacion: Literal["AUTO", "MANUAL"]
     timestamp_dispositivo: datetime | None = None
@@ -42,6 +43,13 @@ class TelemetryPayloadIn(BaseModel):
     @classmethod
     def check_temp(cls, v: Any) -> float:
         return _validate_strict_finite_number(v, "temperatura_c", *PHYSICAL_LIMITS["temperatura"])
+
+    @field_validator("oxigeno_mg_l")
+    @classmethod
+    def check_oxigeno(cls, v: Any) -> float:
+        if v is None:
+            return 6.5
+        return _validate_strict_finite_number(v, "oxigeno_mg_l", *PHYSICAL_LIMITS["oxigeno"])
 
     @field_validator("actuador_estado", mode="before")
     @classmethod
@@ -77,9 +85,9 @@ class ControlCommandRequest(BaseModel):
 
 
 class ThresholdUpdateRequest(BaseModel):
-    """Actualización de umbrales óptimos para pH o Temperatura."""
+    """Actualización de umbrales óptimos para pH, Temperatura o Oxígeno Disuelto."""
 
-    parametro: Literal["ph", "temperatura"]
+    parametro: Literal["ph", "temperatura", "oxigeno"]
     min_optimo: float
     max_optimo: float
 
@@ -111,6 +119,7 @@ class SimulateScenarioRequest(BaseModel):
         "alcalinidad_alta",
         "estres_termico",
         "frio_extremo",
+        "hipoxia_critica",
         "sonda_congelada",
         "salto_abrupto",
         "trama_corrupta",
@@ -155,6 +164,7 @@ class TelemetryOut(BaseModel):
     dispositivo_id: int
     ph: float
     temperatura_c: float
+    oxigeno_mg_l: float
     actuador_estado: bool
     modo_operacion: str
     calidad_dato: str
@@ -165,7 +175,6 @@ class TelemetryOut(BaseModel):
 class PondUpdateIn(BaseModel):
     nombre: str | None = Field(default=None, min_length=2, max_length=120)
     ubicacion: str | None = Field(default=None, min_length=2, max_length=180)
-    especie: str | None = Field(default=None, min_length=2, max_length=120)
     volumen_m3: float | None = Field(default=None, gt=0, le=1000000)
 
 
