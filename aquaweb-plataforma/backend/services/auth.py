@@ -7,6 +7,7 @@ from functools import lru_cache
 import logging
 
 from fastapi import Header, HTTPException, status
+import httpx
 import jwt
 from jwt import PyJWKClient
 
@@ -110,3 +111,71 @@ def verify_write_access(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Autenticación requerida.",
         )
+
+
+def create_supabase_signup_otp(email: str, password: str, redirect_to: str | None = None) -> str:
+    """Crea la cuenta en Supabase Auth vía Admin generate_link y retorna el email_otp real."""
+    if not settings.supabase_url or not settings.supabase_secret_key:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="SUPABASE_SECRET_KEY no configurada en el backend para verificación simulada.",
+        )
+
+    url = f"{settings.supabase_url.rstrip('/')}/auth/v1/admin/generate_link"
+    headers = {
+        "apikey": settings.supabase_secret_key,
+        "Authorization": f"Bearer {settings.supabase_secret_key}",
+        "Content-Type": "application/json",
+    }
+    payload: dict[str, object] = {
+        "type": "signup",
+        "email": email.strip().lower(),
+        "password": password,
+    }
+    if redirect_to:
+        payload["options"] = {"redirect_to": redirect_to}
+
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            resp = client.post(url, headers=headers, json=payload)
+    except httpx.HTTPError as err:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"No se pudo contactar a Supabase Auth: {err}",
+        ) from err
+
+    if resp.status_code not in (200, 201):
+        try:
+            err_json = resp.json()
+            msg = str(
+                err_json.get("msg")
+                or err_json.get("message")
+                or err_json.get("error_description")
+                or resp.text
+            )
+        except Exception:
+            msg = resp.text
+        lowered = msg.lower()
+        if resp.status_code in (400, 422) and any(
+            kw in lowered for kw in ("already", "exists", "registered")
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Este correo ya está registrado. Inicia sesión con tu contraseña.",
+            )
+        if resp.status_code in (400, 422):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Error creando cuenta en Supabase Auth ({resp.status_code}): {msg}",
+        )
+
+    data = resp.json()
+    props = data.get("properties") if isinstance(data.get("properties"), dict) else {}
+    otp = data.get("email_otp") or props.get("email_otp")
+    if not otp:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Supabase Auth no devolvió un código email_otp.",
+        )
+    return str(otp)

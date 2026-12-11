@@ -163,7 +163,7 @@ export default function App() {
   }
 
   if (!session) {
-    return <AuthScreen />;
+    return <AuthScreen config={config} />;
   }
 
   const deviceStatus = overview?.dispositivo.estado_conexion || "OFFLINE";

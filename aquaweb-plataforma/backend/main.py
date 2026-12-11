@@ -49,6 +49,8 @@ from backend.schemas import (
     EstanqueOut,
     PdfReportOut,
     PondUpdateIn,
+    RegisterRequest,
+    RegisterResponse,
     RejectedMessageOut,
     SimulateScenarioRequest,
     ThresholdOut,
@@ -60,7 +62,13 @@ from backend.services.analytics import (
     compute_deterministic_diagnosis,
     compute_uptime_pct,
 )
-from backend.services.auth import AuthUser, get_current_user, verify_supabase_jwt, verify_write_access
+from backend.services.auth import (
+    AuthUser,
+    create_supabase_signup_otp,
+    get_current_user,
+    verify_supabase_jwt,
+    verify_write_access,
+)
 from backend.services.buffer import LocalTelemetryBuffer
 from backend.services.connectivity_monitor import ConnectivityMonitor
 from backend.services.mqtt_worker import AquaWebMQTTWorker
@@ -174,6 +182,18 @@ def health_check() -> dict[str, Any]:
         "auth_required": settings.auth_required,
         "timestamp": utcnow().isoformat(),
     }
+
+
+@app.post("/api/auth/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED)
+def register_account(body: RegisterRequest) -> RegisterResponse:
+    """Crea la cuenta en Supabase Auth vía generate_link y devuelve el código email_otp real."""
+    otp = create_supabase_signup_otp(body.email, body.password)
+    return RegisterResponse(
+        email=body.email,
+        verification_mode="simulated_supabase_otp",
+        simulated_otp=otp,
+        message="Cuenta creada en Supabase. Usa el código de verificación para confirmar tu correo.",
+    )
 
 
 @app.get("/api/auth/me")

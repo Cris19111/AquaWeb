@@ -566,3 +566,37 @@ def test_update_pond_info_and_strict_two_parameters(api_client: TestClient):
     assert body["nombre"] == "Estanque Chame Norte"
     assert body["especie"] == "Tilapia"
     assert body["volumen_m3"] == 5200.0
+
+
+# ---------------------------------------------------------------------------
+# 13. Registro con verificación simulada por OTP de Supabase (/api/auth/register)
+# ---------------------------------------------------------------------------
+def test_simulated_email_verification_register_endpoint(
+    api_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # Sin SUPABASE_SECRET_KEY configurada -> 503
+    res_no_secret = api_client.post(
+        "/api/auth/register",
+        json={"email": "nuevo@aquaweb.test", "password": "Password123!"},
+    )
+    assert res_no_secret.status_code == 503
+
+    # Contraseña demasiado corta -> 422
+    res_short = api_client.post(
+        "/api/auth/register",
+        json={"email": "nuevo@aquaweb.test", "password": "123"},
+    )
+    assert res_short.status_code == 422
+
+    # Simulación con OTP real de Supabase generate_link
+    monkeypatch.setattr(main_mod, "create_supabase_signup_otp", lambda email, password: "654321")
+    res_ok = api_client.post(
+        "/api/auth/register",
+        json={"email": "  Nuevo@AquaWeb.test ", "password": "Password123!"},
+    )
+    assert res_ok.status_code == 201
+    data = res_ok.json()
+    assert data["email"] == "nuevo@aquaweb.test"
+    assert data["verification_mode"] == "simulated_supabase_otp"
+    assert data["simulated_otp"] == "654321"

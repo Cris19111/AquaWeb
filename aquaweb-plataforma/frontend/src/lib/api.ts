@@ -18,6 +18,15 @@ import type {
 const STORAGE_KEY = "aquaweb_server_config_v2";
 let activeAccessToken: string | null = null;
 
+export class ApiHttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiHttpError";
+    this.status = status;
+  }
+}
+
 export function setApiAccessToken(token: string | null): void {
   activeAccessToken = token;
 }
@@ -101,7 +110,7 @@ async function fetchJson<T>(
       } catch {
         // sin detalle JSON
       }
-      throw new Error(detail);
+      throw new ApiHttpError(res.status, detail);
     }
     if (res.status === 204) {
       return undefined as T;
@@ -282,4 +291,22 @@ export async function downloadPdfReportBlob(
 
 export async function deletePdfReport(cfg: ServerConfig, reportId: number): Promise<void> {
   await fetchJson<void>(cfg, `/api/reports/${reportId}`, { method: "DELETE" });
+}
+
+export interface RegisterSimulatedOtpResponse {
+  email: string;
+  verification_mode: "simulated_supabase_otp";
+  simulated_otp: string;
+  message: string;
+}
+
+export async function registerAccountWithSimulatedOtp(
+  cfg: ServerConfig,
+  email: string,
+  password: string
+): Promise<RegisterSimulatedOtpResponse> {
+  return await fetchJson<RegisterSimulatedOtpResponse>(cfg, "/api/auth/register", {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
 }

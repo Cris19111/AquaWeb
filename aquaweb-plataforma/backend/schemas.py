@@ -290,6 +290,26 @@ class AuthUserOut(BaseModel):
     email: str | None = None
 
 
+class RegisterRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=254)
+    password: str = Field(min_length=6, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, v: str) -> str:
+        clean = v.strip().lower()
+        if "@" not in clean or "." not in clean.split("@", 1)[-1]:
+            raise ValueError("Correo electrónico inválido.")
+        return clean
+
+
+class RegisterResponse(BaseModel):
+    email: str
+    verification_mode: Literal["simulated_supabase_otp"] = "simulated_supabase_otp"
+    simulated_otp: str
+    message: str
+
+
 class PdfReportOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
