@@ -1,0 +1,635 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  Activity,
+  ArrowLeft,
+  Cpu,
+  Database,
+  Download,
+  ExternalLink,
+  FileJson,
+  FlaskConical,
+  RefreshCw,
+  RotateCcw,
+  Server,
+  ShieldCheck,
+  Terminal,
+  Wifi,
+} from "lucide-react";
+import { Link } from "react-router-dom";
+import {
+  fetchAnalytics,
+  fetchCommands,
+  fetchConnectivity,
+  fetchDataQuality,
+  fetchHealthApi,
+  runLaboratoryScenarioApi,
+} from "../lib/api";
+import { PARAM_META, WOKWI_PROJECT_URL } from "../lib/constants";
+import { exportDataJSON, exportRejectedCSV } from "../lib/exportUtils";
+import type {
+  AnalyticsSummary,
+  CommEvent,
+  ControlCommand,
+  HealthResponse,
+  LaboratoryScenario,
+  OverviewResponse,
+  RejectedMessage,
+  ServerConfig,
+  TelemetryReading,
+} from "../types";
+
+interface Props {
+  config: ServerConfig;
+  overview: OverviewResponse | null;
+  wsConnected: boolean;
+  onSaveConfig: (next: ServerConfig) => void;
+  onRefresh: () => void;
+  liveTick?: number;
+}
+
+const LAB_SCENARIOS: Array<{ id: LaboratoryScenario; label: string; desc: string; tone: string }> = [
+  {
+    id: "acidez_critica",
+    label: "Acidez Crítica (pH 5.15)",
+    desc: "Alerta crítica + actuador ON",
+    tone: "border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100",
+  },
+  {
+    id: "alcalinidad_alta",
+    label: "Alcalinidad Alta (pH 10.45)",
+    desc: "Riesgo NH3 tóxico + actuador ON",
+    tone: "border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100",
+  },
+  {
+    id: "estres_termico",
+    label: "Estrés Térmico (33.8 °C)",
+    desc: "Supera 30.0 °C óptimo",
+    tone: "border-orange-200 bg-orange-50 text-orange-800 hover:bg-orange-100",
+  },
+  {
+    id: "frio_extremo",
+    label: "Descenso Térmico (16.5 °C)",
+    desc: "Por debajo de 20.0 °C óptimo",
+    tone: "border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100",
+  },
+  {
+    id: "sonda_congelada",
+    label: "Sonda Congelada",
+    desc: "5 lecturas idénticas -> SOSPECHOSA",
+    tone: "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100",
+  },
+  {
+    id: "salto_abrupto",
+    label: "Salto Abrupto ΔpH",
+    desc: "Salto > 2.5 pH en 5 s -> SOSPECHOSA",
+    tone: "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100",
+  },
+  {
+    id: "trama_corrupta",
+    label: "Trama Corrupta / NaN",
+    desc: "Audita en mensajes_rechazados",
+    tone: "border-slate-300 bg-slate-100 text-slate-800 hover:bg-slate-200",
+  },
+  {
+    id: "silencio_sin_datos",
+    label: "Silencio (SIN_DATOS)",
+    desc: "Transición a SIN_DATOS",
+    tone: "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100",
+  },
+];
+
+export function DeveloperPage({
+  config,
+  overview,
+  wsConnected,
+  onSaveConfig,
+  onRefresh,
+  liveTick = 0,
+}: Props) {
+  const [auditTab, setAuditTab] = useState<"conectividad" | "calidad" | "ordenes" | "analitica">(
+    "conectividad"
+  );
+  const [apiUrlInput, setApiUrlInput] = useState(config.apiUrl);
+  const [apiKeyInput, setApiKeyInput] = useState(config.apiKey);
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [connData, setConnData] = useState<{
+    estado_actual: string;
+    uptime_pct: number;
+    events: CommEvent[];
+  }>({ estado_actual: "OFFLINE", uptime_pct: 0, events: [] });
+  const [quality, setQuality] = useState<{
+    lecturas_sospechosas: TelemetryReading[];
+    mensajes_rechazados: RejectedMessage[];
+  }>({ lecturas_sospechosas: [], mensajes_rechazados: [] });
+  const [commands, setCommands] = useState<ControlCommand[]>([]);
+  const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
+  const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+
+  useEffect(() => {
+    setApiUrlInput(config.apiUrl);
+    setApiKeyInput(config.apiKey);
+  }, [config]);
+
+  const loadDevData = useCallback(() => {
+    Promise.allSettled([
+      fetchHealthApi(config),
+      fetchConnectivity(config),
+      fetchDataQuality(config),
+      fetchCommands(config),
+      fetchAnalytics(config, "7d"),
+    ]).then(([hRes, cRes, qRes, cmdRes, aRes]) => {
+      if (hRes.status === "fulfilled") setHealth(hRes.value);
+      if (cRes.status === "fulfilled") setConnData(cRes.value);
+      if (qRes.status === "fulfilled") setQuality(qRes.value);
+      if (cmdRes.status === "fulfilled") setCommands(cmdRes.value);
+      if (aRes.status === "fulfilled") setAnalytics(aRes.value);
+    });
+  }, [config]);
+
+  useEffect(() => {
+    loadDevData();
+  }, [loadDevData, liveTick]);
+
+  const handleSaveServer = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSaveConfig({
+      apiUrl: apiUrlInput.trim() || "http://localhost:8000",
+      apiKey: apiKeyInput.trim(),
+    });
+    setFeedback({ type: "ok", text: "Configuración de servidor guardada en localStorage." });
+  };
+
+  const handleCheckHealth = async () => {
+    setFeedback(null);
+    try {
+      const res = await fetchHealthApi(config);
+      setHealth(res);
+      setFeedback({
+        type: "ok",
+        text: `/api/health OK — BD: ${res.db_engine}, MQTT: ${res.mqtt_connected ? "OK" : "Offline"}, Buffer: ${res.buffer_pending}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : "No se pudo consultar /api/health.",
+      });
+    }
+  };
+
+  const runScenario = async (escenario: LaboratoryScenario) => {
+    setFeedback(null);
+    try {
+      const res = await runLaboratoryScenarioApi(config, escenario);
+      setFeedback({ type: "ok", text: res.detalle });
+      loadDevData();
+      onRefresh();
+    } catch (err) {
+      setFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : "Error ejecutando escenario.",
+      });
+    }
+  };
+
+  const latest = overview?.ultima_lectura;
+
+  return (
+    <div className="space-y-6">
+      {/* Encabezado exclusivo de desarrollador */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-slate-900 p-5 text-white shadow-sm">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/20 text-sky-300">
+            <Terminal className="h-5 w-5" />
+          </div>
+          <div>
+            <h2 className="text-lg font-bold">Panel de Desarrollador — AquaWeb IoT</h2>
+            <p className="text-xs text-slate-300">
+              Telemetría MQTT, Motor BD, Gemelo Digital GPIO (Wokwi), Auditoría Forense y Laboratorio.
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span
+            className={`rounded-full px-3 py-1 font-semibold ${
+              wsConnected ? "bg-sky-500/20 text-sky-200" : "bg-slate-800 text-slate-300"
+            }`}
+          >
+            {wsConnected ? "WS Live" : "HTTP Polling"}
+          </span>
+          <span className="rounded-full bg-slate-800 px-3 py-1 font-mono text-slate-200">
+            BD: {overview?.db_engine || health?.db_engine || "—"}
+          </span>
+          <span className="rounded-full bg-slate-800 px-3 py-1 font-mono text-slate-200">
+            Buffer: {overview?.buffer_pendiente ?? health?.buffer_pending ?? 0}
+          </span>
+          <Link
+            to="/"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3 py-1.5 font-bold text-slate-900 hover:bg-slate-100"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" /> Volver al Dashboard
+          </Link>
+        </div>
+      </div>
+
+      {feedback && (
+        <div
+          className={`rounded-xl border px-4 py-3 text-xs font-semibold ${
+            feedback.type === "ok"
+              ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+              : "border-rose-200 bg-rose-50 text-rose-800"
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
+
+      {/* Infraestructura + Gemelo Digital Wokwi */}
+      <div className="grid gap-6 lg:grid-cols-2">
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+          <div className="mb-3 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Server className="h-5 w-5 text-sky-600" />
+              <h3 className="text-base font-bold text-slate-900">Conexión FastAPI &amp; Salud</h3>
+            </div>
+            <button
+              type="button"
+              onClick={handleCheckHealth}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <RefreshCw className="h-3 w-3" /> Probar /api/health
+            </button>
+          </div>
+
+          <form onSubmit={handleSaveServer} className="space-y-3">
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-500">
+                URL del Backend FastAPI
+              </label>
+              <input
+                type="url"
+                value={apiUrlInput}
+                onChange={(e) => setApiUrlInput(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-1.5 font-mono text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-500">
+                X-API-Key Opcional (Clientes CLI / Tests)
+              </label>
+              <input
+                type="password"
+                value={apiKeyInput}
+                onChange={(e) => setApiKeyInput(e.target.value)}
+                placeholder="Solo necesario sin sesión JWT"
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-1.5 font-mono text-xs"
+              />
+            </div>
+            <div className="flex items-center justify-between pt-1">
+              <span className="font-mono text-xs text-slate-500">
+                client_id_mqtt: {overview?.dispositivo.client_id_mqtt || "—"}
+              </span>
+              <button
+                type="submit"
+                className="rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+              >
+                Guardar Conexión
+              </button>
+            </div>
+          </form>
+
+          <div className="mt-4 grid grid-cols-2 gap-2 text-xs">
+            <div className="rounded-xl bg-slate-50 p-2.5">
+              <p className="text-slate-500">Base de Datos</p>
+              <p className="font-mono font-bold text-slate-800">
+                {health?.database_connected ? "Conectada" : "—"} ({health?.db_engine || overview?.db_engine || "—"})
+              </p>
+            </div>
+            <div className="rounded-xl bg-slate-50 p-2.5">
+              <p className="text-slate-500">Broker MQTT / Calidad</p>
+              <p className="font-mono font-bold text-slate-800">
+                {(overview?.mqtt_conectado ?? health?.mqtt_connected) ? "MQTT OK" : "Offline"} ·{" "}
+                {latest?.calidad_dato || "SIN LECTURA"}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Gemelo Digital ESP32 (Hardware + Wokwi) */}
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Cpu className="h-5 w-5 text-sky-600" />
+              <h3 className="text-base font-bold text-slate-900">Gemelo Digital ESP32 (GPIO &amp; Wokwi)</h3>
+            </div>
+            <a
+              href={WOKWI_PROJECT_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1 text-xs font-semibold text-white hover:bg-sky-700"
+            >
+              Abrir en Wokwi <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+              <p className="font-mono font-bold text-sky-700">GPIO 21/22 (Wokwi: 34)</p>
+              <p className="text-slate-600">
+                {PARAM_META.ph.sensor}: {latest ? `${latest.ph.toFixed(2)} pH` : "—"}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+              <p className="font-mono font-bold text-orange-700">GPIO 15 (1-Wire / DHT22)</p>
+              <p className="text-slate-600">
+                {PARAM_META.temperatura.sensor}: {latest ? `${latest.temperatura_c.toFixed(2)} °C` : "—"}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+              <p className="font-mono font-bold text-rose-700">GPIO 2 (Relé JESSINIE + LED Rojo)</p>
+              <p className="text-slate-600">
+                Bomba DaToo: {overview?.dispositivo.actuador_activo ? "ACTIVA (HIGH)" : "INACTIVA (LOW)"}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+              <p className="font-mono font-bold text-blue-700">GPIO 5 (LED Azul) / GPIO 4</p>
+              <p className="text-slate-600">
+                Enlace: {overview?.dispositivo.estado_conexion || "—"} · IRQ Bypass 250 ms
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-3 rounded-xl bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+            <ShieldCheck className="mr-1 inline h-3.5 w-3.5 text-sky-600" />
+            Hardware activo exclusivamente: AITRIP ESP32 + pH PH0-14/ADS1115 (DuvinDD) + DROK DS18B20. Sin variables no instrumentadas (TDS/EC/Salinidad eliminadas).
+          </div>
+        </div>
+      </div>
+
+      {/* Laboratorio de Simulación de Escenarios */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <FlaskConical className="h-5 w-5 text-indigo-600" />
+            <div>
+              <h3 className="text-base font-bold text-slate-900">
+                Laboratorio de Simulación de Escenarios (Pruebas E2E)
+              </h3>
+              <p className="text-xs text-slate-500">
+                Inyecta eventos determinísticos sobre el pipeline MQTT -&gt; PostgreSQL/SQLite -&gt; WebSocket.
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={() => runScenario("normalizar")}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+          >
+            <RotateCcw className="h-3.5 w-3.5" /> Normalizar Estanque
+          </button>
+        </div>
+
+        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+          {LAB_SCENARIOS.map((sc) => (
+            <button
+              key={sc.id}
+              onClick={() => runScenario(sc.id)}
+              className={`rounded-xl border p-3 text-left transition ${sc.tone}`}
+            >
+              <p className="text-xs font-bold">{sc.label}</p>
+              <p className="mt-0.5 text-[11px] opacity-80">{sc.desc}</p>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Auditoría Técnica */}
+      <div className="space-y-4">
+        <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+          <button
+            onClick={() => setAuditTab("conectividad")}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold ${
+              auditTab === "conectividad"
+                ? "bg-slate-900 text-white"
+                : "border border-slate-200 bg-white text-slate-600"
+            }`}
+          >
+            <Wifi className="h-3.5 w-3.5" /> Conectividad MQTT ({connData.uptime_pct}%)
+          </button>
+          <button
+            onClick={() => setAuditTab("calidad")}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold ${
+              auditTab === "calidad"
+                ? "bg-slate-900 text-white"
+                : "border border-slate-200 bg-white text-slate-600"
+            }`}
+          >
+            <Database className="h-3.5 w-3.5" /> Calidad y Rechazados ({quality.mensajes_rechazados.length})
+          </button>
+          <button
+            onClick={() => setAuditTab("ordenes")}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold ${
+              auditTab === "ordenes"
+                ? "bg-slate-900 text-white"
+                : "border border-slate-200 bg-white text-slate-600"
+            }`}
+          >
+            <Activity className="h-3.5 w-3.5" /> Órdenes MQTT / ACKs ({commands.length})
+          </button>
+          <button
+            onClick={() => setAuditTab("analitica")}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold ${
+              auditTab === "analitica"
+                ? "bg-slate-900 text-white"
+                : "border border-slate-200 bg-white text-slate-600"
+            }`}
+          >
+            Pearson r y Reglas
+          </button>
+        </div>
+
+        {auditTab === "conectividad" && (
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold uppercase text-slate-600">
+                Línea de Tiempo de Conectividad ({connData.estado_actual})
+              </h3>
+              <span className="text-xs font-semibold text-emerald-700">
+                Uptime 7d: {connData.uptime_pct}%
+              </span>
+            </div>
+            <ol className="relative space-y-4 border-l-2 border-slate-200 pl-5">
+              {connData.events.map((ev) => (
+                <li key={ev.id} className="relative">
+                  <span
+                    className={`absolute -left-[27px] top-1 h-3 w-3 rounded-full border-2 border-white ${
+                      ev.estado_nuevo === "ONLINE"
+                        ? "bg-emerald-500"
+                        : ev.estado_nuevo === "SIN_DATOS"
+                        ? "bg-amber-500"
+                        : "bg-rose-500"
+                    }`}
+                  />
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-bold text-slate-800">
+                      {ev.estado_anterior} -&gt; {ev.estado_nuevo}
+                    </span>
+                    <span className="text-slate-400">
+                      {new Date(ev.registrado_en).toLocaleString("es-PA")}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-sm text-slate-600">{ev.detalle}</p>
+                </li>
+              ))}
+              {connData.events.length === 0 && (
+                <p className="text-xs text-slate-400">Sin eventos de conectividad registrados.</p>
+              )}
+            </ol>
+          </div>
+        )}
+
+        {auditTab === "calidad" && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-4">
+              <div className="text-xs text-slate-600">
+                Lecturas sospechosas (congelada / salto):{" "}
+                <strong className="text-amber-700">{quality.lecturas_sospechosas.length}</strong> · Mensajes
+                rechazados: <strong className="text-rose-700">{quality.mensajes_rechazados.length}</strong>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => exportRejectedCSV(quality.mensajes_rechazados)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700"
+                >
+                  <Download className="h-3.5 w-3.5" /> CSV Rechazados
+                </button>
+                <button
+                  onClick={() => exportDataJSON(quality, "aquaweb_calidad_datos.json")}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700"
+                >
+                  <FileJson className="h-3.5 w-3.5" /> JSON
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
+              <table className="min-w-full divide-y divide-slate-200 text-xs">
+                <thead className="bg-slate-50 text-left font-semibold uppercase text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3">Recibido</th>
+                    <th className="px-4 py-3">Tópico MQTT</th>
+                    <th className="px-4 py-3">Motivo de Rechazo</th>
+                    <th className="px-4 py-3">Payload Crudo</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {quality.mensajes_rechazados.map((m) => (
+                    <tr key={m.id} className="hover:bg-slate-50">
+                      <td className="whitespace-nowrap px-4 py-3 text-slate-500">
+                        {new Date(m.recibido_en).toLocaleString("es-PA")}
+                      </td>
+                      <td className="px-4 py-3 font-mono text-slate-700">{m.topico}</td>
+                      <td className="px-4 py-3 font-medium text-rose-700">{m.motivo_rechazo}</td>
+                      <td className="max-w-xs truncate px-4 py-3 font-mono text-slate-500" title={m.payload_crudo}>
+                        {m.payload_crudo}
+                      </td>
+                    </tr>
+                  ))}
+                  {quality.mensajes_rechazados.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className="px-4 py-6 text-center text-slate-400">
+                        No hay mensajes rechazados.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {auditTab === "ordenes" && (
+          <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <h3 className="mb-3 text-sm font-bold uppercase text-slate-600">
+              Historial de Órdenes Remotas (ordenes_control / ordenes_ack)
+            </h3>
+            <table className="min-w-full divide-y divide-slate-200 text-xs">
+              <thead className="bg-slate-50 text-left uppercase text-slate-500">
+                <tr>
+                  <th className="px-3 py-2">Fecha</th>
+                  <th className="px-3 py-2">UUID</th>
+                  <th className="px-3 py-2">Tipo</th>
+                  <th className="px-3 py-2">Payload JSON</th>
+                  <th className="px-3 py-2">Estado</th>
+                  <th className="px-3 py-2">Detalle</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {commands.map((c) => (
+                  <tr key={c.id}>
+                    <td className="whitespace-nowrap px-3 py-2 text-slate-500">
+                      {new Date(c.creada_en).toLocaleString("es-PA")}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-slate-600">{c.command_id.slice(0, 8)}…</td>
+                    <td className="px-3 py-2 font-semibold">{c.tipo_orden}</td>
+                    <td className="px-3 py-2 font-mono text-slate-500">{JSON.stringify(c.payload_json)}</td>
+                    <td className="px-3 py-2">
+                      <span
+                        className={`rounded-full px-2 py-0.5 font-bold ${
+                          c.estado === "APLICADA"
+                            ? "bg-emerald-100 text-emerald-700"
+                            : c.estado === "ENVIADA"
+                            ? "bg-sky-100 text-sky-700"
+                            : "bg-rose-100 text-rose-700"
+                        }`}
+                      >
+                        {c.estado}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2 text-slate-600">{c.detalle_respuesta || "—"}</td>
+                  </tr>
+                ))}
+                {commands.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="px-3 py-4 text-center text-slate-400">
+                      Sin órdenes registradas.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {auditTab === "analitica" && analytics && (
+          <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Estadísticos Técnicos (Determinísticos / Sin IA)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Pearson r = {analytics.pearson_temp_ph.toFixed(4)} · Válidas: {analytics.lecturas_validas} ·
+                  Sospechosas: {analytics.lecturas_sospechosas}
+                </p>
+              </div>
+              <button
+                onClick={() => exportDataJSON({ overview, analytics }, "aquaweb_tecnico.json")}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700"
+              >
+                <FileJson className="h-3.5 w-3.5" /> Exportar JSON Técnico
+              </button>
+            </div>
+            <div className="rounded-xl bg-slate-50 p-3 text-xs">
+              <p className="font-semibold text-slate-700">
+                Reglas activadas ({analytics.diagnostico.nivel}):{" "}
+                <span className="font-mono">{analytics.diagnostico.reglas_activadas.join(", ")}</span>
+              </p>
+              {analytics.correlaciones[0] && (
+                <p className="mt-1 text-slate-600">{analytics.correlaciones[0].interpretacion}</p>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -29,6 +29,7 @@ from backend.models import (
     utcnow,
 )
 from backend.schemas import TelemetryPayloadIn
+from backend.services.auth import AuthUser
 from backend.services.buffer import LocalTelemetryBuffer
 from backend.services.ws_manager import LiveWebSocketManager
 
@@ -49,9 +50,9 @@ def ensure_default_entities(db: Session, client_id_mqtt: str) -> Dispositivo:
     estanque = db.scalar(select(Estanque).order_by(Estanque.id.asc()))
     if estanque is None:
         estanque = Estanque(
-            nombre="Estanque Camaronero #1 - Aguadulce",
-            ubicacion="Aguadulce, Coclé, Panamá",
-            especie="Litopenaeus vannamei",
+            nombre="Estanque #1 - Chame",
+            ubicacion="Chame, Panamá Oeste, Panamá",
+            especie="Por definir",
             volumen_m3=4500.0,
             activo=True,
         )
@@ -80,6 +81,85 @@ def ensure_default_entities(db: Session, client_id_mqtt: str) -> Dispositivo:
         estanque_id=estanque.id,
         client_id_mqtt=client_id_mqtt,
         nombre=f"Nodo AITRIP ESP32 ({client_id_mqtt})",
+        estado_conexion="OFFLINE",
+        modo_operacion="AUTO",
+        actuador_activo=False,
+        intervalo_pub_seg=settings.default_pub_interval_seg,
+    )
+    db.add(device)
+    db.flush()
+    return device
+
+
+def ensure_user_pond_and_device(
+    db: Session,
+    user: AuthUser,
+    requested_device_id: str | None = None,
+) -> Dispositivo:
+    """Garantiza un estanque y dispositivo aislados para el usuario autenticado."""
+    user_ponds = list(
+        db.scalars(select(Estanque).where(Estanque.user_id == user.id).order_by(Estanque.id.asc()))
+    )
+    if user_ponds:
+        pond_ids = [p.id for p in user_ponds]
+        if requested_device_id:
+            dev = db.scalar(
+                select(Dispositivo).where(
+                    Dispositivo.estanque_id.in_(pond_ids),
+                    Dispositivo.client_id_mqtt == requested_device_id,
+                )
+            )
+            if dev is not None:
+                return dev
+        dev = db.scalar(
+            select(Dispositivo).where(Dispositivo.estanque_id.in_(pond_ids)).order_by(Dispositivo.id.asc())
+        )
+        if dev is not None:
+            return dev
+
+    # Si no tiene estanque propio, reclamar un estanque semilla sin dueño (user_id IS NULL)
+    unclaimed = db.scalar(select(Estanque).where(Estanque.user_id.is_(None)).order_by(Estanque.id.asc()))
+    if unclaimed is not None:
+        unclaimed.user_id = user.id
+        db.flush()
+        dev = db.scalar(
+            select(Dispositivo).where(Dispositivo.estanque_id == unclaimed.id).order_by(Dispositivo.id.asc())
+        )
+        if dev is not None:
+            return dev
+
+    # Crear estanque y dispositivo completamente aislados para este usuario
+    label = (user.email or user.id)[:40]
+    short_uid = user.id.replace("-", "")[:8]
+    estanque = Estanque(
+        user_id=user.id,
+        nombre=f"Estanque de {label} ({short_uid})",
+        ubicacion="Chame, Panamá Oeste, Panamá",
+        especie="Por definir",
+        volumen_m3=4500.0,
+        activo=True,
+    )
+    db.add(estanque)
+    db.flush()
+
+    for param, cfg in DEFAULT_THRESHOLDS.items():
+        db.add(
+            UmbralParametro(
+                estanque_id=estanque.id,
+                parametro=param,
+                min_optimo=float(cfg["min_optimo"]),
+                max_optimo=float(cfg["max_optimo"]),
+                min_fisico=float(cfg["min_fisico"]),
+                max_fisico=float(cfg["max_fisico"]),
+                unidad=str(cfg["unidad"]),
+            )
+        )
+
+    client_id = f"estanque-{short_uid}"
+    device = Dispositivo(
+        estanque_id=estanque.id,
+        client_id_mqtt=client_id,
+        nombre=f"Nodo AITRIP ESP32 ({client_id})",
         estado_conexion="OFFLINE",
         modo_operacion="AUTO",
         actuador_activo=False,
@@ -125,9 +205,6 @@ def seed_demo_history_if_empty(db: Session, client_id_mqtt: str) -> dict[str, in
                 dispositivo_id=device.id,
                 ph=ph_val,
                 temperatura_c=temp_val,
-                tds_ppm=0.0,
-                ec_ppm=0.0,
-                salinidad_ppm=0.0,
                 actuador_estado=act_val,
                 modo_operacion="AUTO",
                 calidad_dato=calidad,
@@ -314,12 +391,6 @@ class TelemetryProcessor:
             if "modo_operacion" not in raw_obj and "modo" in raw_obj:
                 raw_obj["modo_operacion"] = raw_obj["modo"]
 
-        if isinstance(raw_obj, dict):
-            raw_obj = dict(raw_obj)
-            raw_obj.setdefault("ec_ppm", 0.0)
-            raw_obj.setdefault("tds_ppm", 0.0)
-            raw_obj.setdefault("salinidad_ppm", 0.0)
-
         try:
             validated = TelemetryPayloadIn.model_validate(raw_obj)
             return validated, None
@@ -498,9 +569,6 @@ class TelemetryProcessor:
             dispositivo_id=device.id,
             ph=payload.ph,
             temperatura_c=payload.temperatura_c,
-            tds_ppm=0.0,
-            ec_ppm=0.0,
-            salinidad_ppm=0.0,
             actuador_estado=payload.actuador_estado,
             modo_operacion=payload.modo_operacion,
             calidad_dato=calidad_dato,
@@ -523,9 +591,12 @@ class TelemetryProcessor:
             )
 
         self._evaluate_thresholds_with_hysteresis(db, device, lectura, recibido_en)
+        estanque = db.get(Estanque, device.estanque_id)
+        owner_user_id = str(estanque.user_id) if estanque and estanque.user_id else None
 
         return {
             "event": "telemetry",
+            "owner_user_id": owner_user_id,
             "device_id": device.client_id_mqtt,
             "estado_conexion": device.estado_conexion,
             "modo_operacion": device.modo_operacion,
@@ -535,9 +606,6 @@ class TelemetryProcessor:
                 "dispositivo_id": device.id,
                 "ph": lectura.ph,
                 "temperatura_c": lectura.temperatura_c,
-                "tds_ppm": 0.0,
-                "ec_ppm": 0.0,
-                "salinidad_ppm": 0.0,
                 "actuador_estado": lectura.actuador_estado,
                 "modo_operacion": lectura.modo_operacion,
                 "calidad_dato": lectura.calidad_dato,
@@ -582,10 +650,17 @@ class TelemetryProcessor:
         if err_msg or validated is None:
             crudo = payload_bytes.decode("utf-8", errors="replace")[:4000]
             logger.warning("Telemetría rechazada en %s: %s", topic, err_msg)
+            owner_user_id: str | None = None
             try:
                 with self.session_factory() as db:
+                    dev = db.scalar(select(Dispositivo).where(Dispositivo.client_id_mqtt == device_id_mqtt))
+                    if dev is not None:
+                        est = db.get(Estanque, dev.estanque_id)
+                        if est and est.user_id:
+                            owner_user_id = str(est.user_id)
                     db.add(
                         MensajeRechazado(
+                            dispositivo_id=dev.id if dev is not None else None,
                             topico=topic,
                             payload_crudo=crudo,
                             motivo_rechazo=err_msg or "Error de validación desconocido.",
@@ -597,7 +672,8 @@ class TelemetryProcessor:
                 logger.error("No se pudo auditar mensaje rechazado (BD caída): %s", db_err)
             if self.ws is not None:
                 self.ws.broadcast_threadsafe(
-                    {"event": "rejected_message", "topico": topic, "motivo": err_msg, "recibido_en": ts.isoformat()}
+                    {"event": "rejected_message", "topico": topic, "motivo": err_msg, "recibido_en": ts.isoformat()},
+                    target_user_id=owner_user_id,
                 )
             return {"status": "rejected", "reason": err_msg}
 
@@ -617,7 +693,8 @@ class TelemetryProcessor:
                 )
                 db.commit()
             if self.ws is not None:
-                self.ws.broadcast_threadsafe(event_payload)
+                owner_id = event_payload.pop("owner_user_id", None)
+                self.ws.broadcast_threadsafe(event_payload, target_user_id=owner_id)
             return {"status": "persisted", "calidad_dato": calidad_dato, "faults": len(faults)}
         except SQLAlchemyError as db_err:
             logger.error("Base de datos no disponible (%s). Guardando lectura en buffer local.", db_err)

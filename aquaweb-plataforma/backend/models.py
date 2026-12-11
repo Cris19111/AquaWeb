@@ -38,15 +38,17 @@ class Estanque(Base):
     __tablename__ = "estanques"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str | None] = mapped_column(Uuid(as_uuid=False), nullable=True, index=True)
     nombre: Mapped[str] = mapped_column(String(120), nullable=False, unique=True)
     ubicacion: Mapped[str] = mapped_column(String(180), nullable=False)
-    especie: Mapped[str] = mapped_column(String(120), nullable=False, default="Litopenaeus vannamei")
+    especie: Mapped[str] = mapped_column(String(120), nullable=False, default="Por definir")
     volumen_m3: Mapped[float] = mapped_column(Numeric(10, 2), nullable=False)
     activo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     creado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
     dispositivos: Mapped[list["Dispositivo"]] = relationship(back_populates="estanque", cascade="all, delete-orphan")
     umbrales: Mapped[list["UmbralParametro"]] = relationship(back_populates="estanque", cascade="all, delete-orphan")
+    reportes: Mapped[list["ReportePdf"]] = relationship(back_populates="estanque", cascade="all, delete-orphan")
 
     __table_args__ = (CheckConstraint("volumen_m3 > 0", name="chk_estanque_volumen"),)
 
@@ -96,7 +98,7 @@ class UmbralParametro(Base):
     __table_args__ = (
         UniqueConstraint("estanque_id", "parametro", name="uq_umbral_estanque_parametro"),
         CheckConstraint(
-            "parametro IN ('ph', 'temperatura', 'tds', 'ec', 'salinidad')",
+            "parametro IN ('ph', 'temperatura')",
             name="chk_umbral_parametro",
         ),
         CheckConstraint(
@@ -113,9 +115,6 @@ class LecturaTelemetria(Base):
     dispositivo_id: Mapped[int] = mapped_column(ForeignKey("dispositivos.id", ondelete="CASCADE"), nullable=False)
     ph: Mapped[float] = mapped_column(Float, nullable=False)
     temperatura_c: Mapped[float] = mapped_column(Float, nullable=False)
-    tds_ppm: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
-    ec_ppm: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
-    salinidad_ppm: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     actuador_estado: Mapped[bool] = mapped_column(Boolean, nullable=False)
     modo_operacion: Mapped[str] = mapped_column(String(10), nullable=False)
     calidad_dato: Mapped[str] = mapped_column(String(15), nullable=False, default="VALIDA")
@@ -128,9 +127,6 @@ class LecturaTelemetria(Base):
         Index("idx_lecturas_dispositivo_recibido", "dispositivo_id", recibido_en.desc()),
         CheckConstraint("ph >= 0.0 AND ph <= 14.0", name="chk_tel_ph"),
         CheckConstraint("temperatura_c >= -5.0 AND temperatura_c <= 60.0", name="chk_tel_temp"),
-        CheckConstraint("tds_ppm >= 0.0 AND tds_ppm <= 50000.0", name="chk_tel_tds"),
-        CheckConstraint("ec_ppm >= 0.0 AND ec_ppm <= 80000.0", name="chk_tel_ec"),
-        CheckConstraint("salinidad_ppm >= 0.0 AND salinidad_ppm <= 50000.0", name="chk_tel_sal"),
         CheckConstraint("modo_operacion IN ('AUTO', 'MANUAL')", name="chk_tel_modo"),
         CheckConstraint("calidad_dato IN ('VALIDA', 'SOSPECHOSA')", name="chk_tel_calidad"),
     )
@@ -206,7 +202,38 @@ class MensajeRechazado(Base):
     __tablename__ = "mensajes_rechazados"
 
     id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    dispositivo_id: Mapped[int | None] = mapped_column(
+        ForeignKey("dispositivos.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     topico: Mapped[str] = mapped_column(String(255), nullable=False)
     payload_crudo: Mapped[str] = mapped_column(Text, nullable=False)
     motivo_rechazo: Mapped[str] = mapped_column(Text, nullable=False)
     recibido_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class ReportePdf(Base):
+    __tablename__ = "reportes_pdf"
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), nullable=False)
+    estanque_id: Mapped[int] = mapped_column(ForeignKey("estanques.id", ondelete="CASCADE"), nullable=False)
+    dispositivo_id: Mapped[int] = mapped_column(ForeignKey("dispositivos.id", ondelete="CASCADE"), nullable=False)
+    rango: Mapped[str] = mapped_column(String(20), nullable=False)
+    nombre_archivo: Mapped[str] = mapped_column(String(255), nullable=False)
+    storage_bucket: Mapped[str] = mapped_column(String(80), nullable=False, default="reportes-pdf")
+    storage_path: Mapped[str] = mapped_column(String(512), nullable=False, unique=True)
+    tamano_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    indice_salud_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    uptime_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pearson_temp_ph: Mapped[float | None] = mapped_column(Float, nullable=True)
+    total_lecturas: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    creado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+    estanque: Mapped["Estanque"] = relationship(back_populates="reportes")
+
+    __table_args__ = (
+        Index("idx_reportes_user_fecha", "user_id", creado_en.desc()),
+        Index("idx_reportes_estanque", "estanque_id"),
+        Index("idx_reportes_dispositivo", "dispositivo_id"),
+        CheckConstraint("tamano_bytes > 0", name="chk_reporte_tamano"),
+    )

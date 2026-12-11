@@ -15,9 +15,6 @@ ACTIVE_PARAMETERS: tuple[str, ...] = ("ph", "temperatura")
 PHYSICAL_LIMITS: dict[str, tuple[float, float]] = {
     "ph": (0.0, 14.0),
     "temperatura": (-5.0, 60.0),
-    "tds": (0.0, 50000.0),
-    "ec": (0.0, 80000.0),
-    "salinidad": (0.0, 50000.0),
 }
 
 DEFAULT_THRESHOLDS: dict[str, dict[str, float | str]] = {
@@ -62,12 +59,27 @@ class Settings(BaseSettings):
     db_connect_timeout_seg: int = Field(default=5)
 
     api_key: str = Field(default="aquaweb-dev-key-2026")
+    supabase_url: str = Field(default="https://kwxmwkjryuputkugnihq.supabase.co")
+    supabase_publishable_key: str = Field(default="sb_publishable_rFAd9_d3U9tMtJpSmibjTw_vprl702I")
+    supabase_secret_key: str = Field(default="")
+    supabase_storage_bucket: str = Field(default="reportes-pdf")
+    auth_required: bool = Field(default=True)
+    local_reports_dir: str = Field(default="backend/data/reports")
     cors_origins: str = Field(
         default="http://localhost:5173,http://127.0.0.1:5173,https://cris19111.github.io"
     )
     app_host: str = Field(default="0.0.0.0")
     app_port: int = Field(default=8000)
     log_level: str = Field(default="INFO")
+
+    @property
+    def supabase_jwks_url(self) -> str:
+        return f"{self.supabase_url.rstrip('/')}/auth/v1/.well-known/jwks.json"
+
+    @property
+    def reports_dir(self) -> Path:
+        p = Path(self.local_reports_dir)
+        return p if p.is_absolute() else (BASE_DIR / p)
 
     @property
     def cors_origin_list(self) -> list[str]:

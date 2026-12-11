@@ -37,9 +37,6 @@ export interface TelemetryReading {
   dispositivo_id?: number;
   ph: number;
   temperatura_c: number;
-  tds_ppm?: number;
-  ec_ppm?: number;
-  salinidad_ppm?: number;
   actuador_estado: boolean;
   modo_operacion: "AUTO" | "MANUAL";
   calidad_dato: "VALIDA" | "SOSPECHOSA";
@@ -169,5 +166,31 @@ export interface RejectedMessage {
 export interface ServerConfig {
   apiUrl: string;
   apiKey: string;
-  demoMode: boolean;
+}
+
+export interface HealthResponse {
+  status: string;
+  database_connected: boolean;
+  db_engine: string;
+  mqtt_connected: boolean;
+  buffer_pending: number;
+  auth_required: boolean;
+  timestamp: string;
+}
+
+export interface PdfReportRecord {
+  id: number;
+  user_id: string;
+  estanque_id: number;
+  dispositivo_id: number;
+  rango: string;
+  nombre_archivo: string;
+  storage_bucket: string;
+  storage_path: string;
+  tamano_bytes: number;
+  indice_salud_pct: number | null;
+  uptime_pct: number | null;
+  pearson_temp_ph: number | null;
+  total_lecturas: number;
+  creado_en: string;
 }

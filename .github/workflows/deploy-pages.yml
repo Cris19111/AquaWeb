@@ -40,7 +40,7 @@ jobs:
       - name: Build static SPA for GitHub Pages
         env:
           VITE_BASE_PATH: /${{ github.event.repository.name }}/
-          VITE_API_URL: ${{ vars.VITE_API_URL || '' }}
+          VITE_API_URL: ${{ vars.VITE_API_URL || 'https://aquaweb-iot-api.onrender.com' }}
         run: npm run build
 
       - name: Setup Pages

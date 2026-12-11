@@ -12,35 +12,40 @@ import {
   ZAxis,
 } from "recharts";
 import { fetchAnalytics } from "../lib/api";
-import { PARAM_META } from "../lib/demoData";
+import { PARAM_META } from "../lib/constants";
 import type { AnalyticsSummary, ParameterKey, ServerConfig } from "../types";
 
 interface Props {
   config: ServerConfig;
-  onDemoFallback: (used: boolean) => void;
+  onConnectionError: (msg: string | null) => void;
 }
 
-export function AnalyticsPage({ config, onDemoFallback }: Props) {
+export function AnalyticsPage({ config, onConnectionError }: Props) {
   const [range, setRange] = useState("7d");
   const [histParam, setHistParam] = useState<ParameterKey>("ph");
   const [data, setData] = useState<AnalyticsSummary | null>(null);
 
   useEffect(() => {
     let active = true;
-    fetchAnalytics(config, range).then((res) => {
-      if (!active) return;
-      setData(res.data);
-      onDemoFallback(res.usedDemo);
-    });
+    fetchAnalytics(config, range)
+      .then((res) => {
+        if (!active) return;
+        setData(res);
+        onConnectionError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        onConnectionError(err instanceof Error ? err.message : "No se pudieron cargar las estadísticas.");
+      });
     return () => {
       active = false;
     };
-  }, [config, range, onDemoFallback]);
+  }, [config, range, onConnectionError]);
 
   if (!data) {
     return (
       <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-slate-500">
-        Calculando analítica descriptiva...
+        Calculando estadísticas del estanque...
       </div>
     );
   }
@@ -58,9 +63,9 @@ export function AnalyticsPage({ config, onDemoFallback }: Props) {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-bold text-slate-900">Analítica Descriptiva, Pearson r y Diagnóstico (Sin IA)</h2>
+          <h2 className="text-lg font-bold text-slate-900">Estadísticas del Estanque</h2>
           <p className="text-xs text-slate-500">
-            Estadísticos determinísticos de pH y Temperatura: cumplimiento, dispersión, correlación lineal e histogramas.
+            Resumen de comportamiento de pH y Temperatura, horarios con más variaciones y distribución de valores.
           </p>
         </div>
         <div className="flex gap-1.5">
@@ -78,32 +83,22 @@ export function AnalyticsPage({ config, onDemoFallback }: Props) {
         </div>
       </div>
 
-      {/* KPIs */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+      {/* KPIs limpios para usuario final */}
+      <div className="grid gap-4 sm:grid-cols-3">
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <p className="text-xs font-semibold uppercase text-slate-500">Índice de Salud</p>
+          <p className="text-xs font-semibold uppercase text-slate-500">Estabilidad del Agua</p>
           <p className="mt-2 text-3xl font-bold text-emerald-600">{data.indice_salud_pct}%</p>
-          <p className="text-xs text-slate-500">Tiempo promedio en óptimo</p>
+          <p className="text-xs text-slate-500">Tiempo dentro del rango óptimo</p>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <p className="text-xs font-semibold uppercase text-slate-500">Disponibilidad (Uptime)</p>
+          <p className="text-xs font-semibold uppercase text-slate-500">Tiempo Conectado</p>
           <p className="mt-2 text-3xl font-bold text-sky-600">{data.uptime_pct}%</p>
-          <p className="text-xs text-slate-500">Estado ONLINE</p>
+          <p className="text-xs text-slate-500">Disponibilidad del monitoreo</p>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <p className="text-xs font-semibold uppercase text-slate-500">Pearson r (Temp vs pH)</p>
-          <p className="mt-2 text-3xl font-bold text-indigo-600">{data.pearson_temp_ph.toFixed(4)}</p>
-          <p className="text-xs text-slate-500">{corr ? `${corr.fuerza} · ${corr.direccion}` : "Lineal"}</p>
-        </div>
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <p className="text-xs font-semibold uppercase text-slate-500">Lecturas Válidas</p>
-          <p className="mt-2 text-3xl font-bold text-slate-900">{data.lecturas_validas}</p>
-          <p className="text-xs text-slate-500">De {data.total_lecturas} totales</p>
-        </div>
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <p className="text-xs font-semibold uppercase text-slate-500">Sospechosas</p>
-          <p className="mt-2 text-3xl font-bold text-amber-600">{data.lecturas_sospechosas}</p>
-          <p className="text-xs text-slate-500">Sonda congelada / salto</p>
+          <p className="text-xs font-semibold uppercase text-slate-500">Lecturas Analizadas</p>
+          <p className="mt-2 text-3xl font-bold text-slate-900">{data.total_lecturas}</p>
+          <p className="text-xs text-slate-500">Registros del periodo seleccionado</p>
         </div>
       </div>
 
@@ -117,10 +112,8 @@ export function AnalyticsPage({ config, onDemoFallback }: Props) {
               <th className="px-4 py-3">Mediana</th>
               <th className="px-4 py-3">Mínimo</th>
               <th className="px-4 py-3">Máximo</th>
-              <th className="px-4 py-3">Desv. Est.</th>
-              <th className="px-4 py-3">Variación %</th>
               <th className="px-4 py-3">Cumplimiento</th>
-              <th className="px-4 py-3">Violaciones</th>
+              <th className="px-4 py-3">Eventos fuera de rango</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -128,16 +121,12 @@ export function AnalyticsPage({ config, onDemoFallback }: Props) {
               <tr key={p.parametro} className="hover:bg-slate-50">
                 <td className="px-4 py-3 font-semibold text-slate-900">
                   {PARAM_META[p.parametro].label}{" "}
-                  <span className="text-xs font-normal text-slate-500">
-                    ({p.unidad} · {PARAM_META[p.parametro].sensor})
-                  </span>
+                  <span className="text-xs font-normal text-slate-500">({p.unidad})</span>
                 </td>
                 <td className="px-4 py-3">{p.promedio}</td>
                 <td className="px-4 py-3">{p.mediana}</td>
                 <td className="px-4 py-3">{p.minimo}</td>
                 <td className="px-4 py-3">{p.maximo}</td>
-                <td className="px-4 py-3">{p.desviacion_std}</td>
-                <td className="px-4 py-3">{p.tasa_variacion > 0 ? `+${p.tasa_variacion}%` : `${p.tasa_variacion}%`}</td>
                 <td className="px-4 py-3">
                   <div className="flex items-center gap-2">
                     <div className="h-2 w-20 overflow-hidden rounded-full bg-slate-200">
@@ -158,16 +147,13 @@ export function AnalyticsPage({ config, onDemoFallback }: Props) {
         </table>
       </div>
 
-      {/* Correlación Pearson Scatter + Diagnóstico */}
+      {/* Relación pH vs Temperatura + Horarios con más alertas */}
       <div className="grid gap-6 lg:grid-cols-2">
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="mb-2 flex items-center justify-between">
-            <h3 className="text-base font-bold text-slate-900">Correlación Temperatura (°C) vs. pH</h3>
-            <span className="rounded-full bg-indigo-50 px-3 py-0.5 font-mono text-xs font-bold text-indigo-700">
-              r = {data.pearson_temp_ph.toFixed(4)}
-            </span>
-          </div>
-          <p className="mb-3 text-xs text-slate-500">{corr?.interpretacion}</p>
+          <h3 className="text-base font-bold text-slate-900">Relación entre Temperatura y pH</h3>
+          <p className="mb-3 text-xs text-slate-500">
+            Visualización conjunta de las mediciones de temperatura del agua respecto al pH.
+          </p>
           <div className="h-64">
             <ResponsiveContainer width="100%" height="100%">
               <ScatterChart margin={{ top: 10, right: 20, left: 0, bottom: 10 }}>
@@ -189,10 +175,11 @@ export function AnalyticsPage({ config, onDemoFallback }: Props) {
           </div>
         </div>
 
-        {/* Violaciones por Franja + Histograma */}
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h3 className="text-base font-bold text-slate-900">Violaciones de Umbral por Franja Horaria</h3>
-          <p className="mb-4 text-xs text-slate-500">Identifica momentos críticos del día (fotosíntesis / estrés térmico).</p>
+          <h3 className="text-base font-bold text-slate-900">Salidas de Rango por Horario del Día</h3>
+          <p className="mb-4 text-xs text-slate-500">
+            Muestra en qué momento del día ocurren más variaciones fuera del rango óptimo.
+          </p>
           <div className="h-64">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={slotChart}>
@@ -200,7 +187,7 @@ export function AnalyticsPage({ config, onDemoFallback }: Props) {
                 <XAxis dataKey="franja" tick={{ fontSize: 11 }} />
                 <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
                 <Tooltip />
-                <Bar dataKey="violaciones" name="Violaciones" fill="#f59e0b" radius={[6, 6, 0, 0]} />
+                <Bar dataKey="violaciones" name="Eventos" fill="#f59e0b" radius={[6, 6, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -211,8 +198,8 @@ export function AnalyticsPage({ config, onDemoFallback }: Props) {
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="mb-4 flex items-center justify-between gap-2">
           <div>
-            <h3 className="text-base font-bold text-slate-900">Distribución de Frecuencia (Histograma)</h3>
-            <p className="text-xs text-slate-500">Concentración de lecturas por rangos de valor.</p>
+            <h3 className="text-base font-bold text-slate-900">Distribución de Valores</h3>
+            <p className="text-xs text-slate-500">Frecuencia de lecturas registradas según rango de medición.</p>
           </div>
           <select
             value={histParam}

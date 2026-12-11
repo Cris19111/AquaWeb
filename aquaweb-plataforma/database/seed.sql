@@ -6,12 +6,12 @@
 
 BEGIN;
 
--- 1. Estanque piloto camaronero (Panamá)
+-- 1. Estanque piloto acuícola (Chame, Panamá Oeste)
 INSERT INTO estanques (nombre, ubicacion, especie, volumen_m3, activo)
 VALUES (
-    'Estanque Camaronero #1 - Aguadulce',
-    'Aguadulce, Coclé, Panamá (Sector Salinero Norte)',
-    'Litopenaeus vannamei',
+    'Estanque #1 - Chame',
+    'Chame, Panamá Oeste, Panamá',
+    'Por definir',
     4500.00,
     TRUE
 )
@@ -38,7 +38,7 @@ SELECT
     5,
     NOW() - INTERVAL '3 seconds'
 FROM estanques e
-WHERE e.nombre = 'Estanque Camaronero #1 - Aguadulce'
+WHERE e.nombre = 'Estanque #1 - Chame'
 ON CONFLICT (client_id_mqtt) DO NOTHING;
 
 -- 3. Umbrales óptimos y físicos de referencia para pH y Temperatura
@@ -50,7 +50,7 @@ CROSS JOIN (
         ('ph',          6.50,  9.50,  0.00, 14.00, 'pH'),
         ('temperatura', 20.00, 30.00, -5.00, 60.00, '°C')
 ) AS v(parametro, min_opt, max_opt, min_fis, max_fis, unidad)
-WHERE e.nombre = 'Estanque Camaronero #1 - Aguadulce'
+WHERE e.nombre = 'Estanque #1 - Chame'
 ON CONFLICT (estanque_id, parametro) DO NOTHING;
 
 -- 4. Telemetría realista de los últimos 7 días (168 lecturas horarias determinísticas)
@@ -68,9 +68,6 @@ BEGIN
             dispositivo_id,
             ph,
             temperatura_c,
-            tds_ppm,
-            ec_ppm,
-            salinidad_ppm,
             actuador_estado,
             modo_operacion,
             calidad_dato,
@@ -92,9 +89,6 @@ BEGIN
                 + CASE WHEN idx BETWEEN 134 AND 136 THEN 1.95 ELSE 0.0 END
                 + ((idx % 5) - 2) * 0.08
             )::NUMERIC, 2) AS temp_val,
-            0.0,
-            0.0,
-            0.0,
             (idx BETWEEN 42 AND 44 OR idx BETWEEN 118 AND 120 OR idx BETWEEN 134 AND 136) AS act_val,
             'AUTO',
             CASE WHEN idx IN (90, 91) THEN 'SOSPECHOSA' ELSE 'VALIDA' END,

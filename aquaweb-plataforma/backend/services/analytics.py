@@ -80,12 +80,12 @@ def compute_deterministic_diagnosis(
     temp: float | None,
     umbrales: dict[str, UmbralParametro],
 ) -> DeterministicDiagnosisOut:
-    """Genera diagnóstico biológico determinístico para Litopenaeus vannamei."""
+    """Genera diagnóstico determinístico de calidad de agua basado en pH y Temperatura."""
     if ph is None or temp is None:
         return DeterministicDiagnosisOut(
             nivel="ADVERTENCIA",
-            resumen="Sin lecturas recientes suficientes para emitir diagnóstico del estanque.",
-            recomendaciones=["Verificar conexión del nodo AITRIP ESP32 y publicación en .../telemetria."],
+            resumen="Sin lecturas recientes suficientes para evaluar el estado del estanque.",
+            recomendaciones=["Verificar que el equipo de monitoreo del estanque esté encendido y conectado."],
             reglas_activadas=["SIN_LECTURAS"],
         )
 
@@ -133,19 +133,19 @@ def compute_deterministic_diagnosis(
     elif temp < t_min:
         sev = "CRITICO" if (t_min - temp) >= 0.15 * t_span else "ADVERTENCIA"
         _escalate(sev)
-        reglas.append(f"HIPOTERMIA_METABOLICA ({temp:.2f} < {t_min:.2f} °C)")
+        reglas.append(f"DESCENSO_TERMICO ({temp:.2f} < {t_min:.2f} °C)")
         recomendaciones.append(
-            "Descenso térmico: el metabolismo de L. vannamei disminuye; ajustar tasa de alimentación para evitar acumulación orgánica."
+            "Descenso térmico detectado: monitorear comportamiento del cultivo y ajustar la tasa de alimentación según la temperatura."
         )
 
     if not reglas:
         reglas.append("RANGO_OPTIMO_ESTABLE")
         resumen = (
-            f"Estanque estable en rango óptimo para L. vannamei "
+            f"Estanque estable dentro del rango óptimo configurado "
             f"(pH {ph:.2f} [{ph_min:.1f}–{ph_max:.1f}], Temp {temp:.2f} °C [{t_min:.1f}–{t_max:.1f}])."
         )
         recomendaciones.append(
-            "Mantener monitoreo continuo cada 5 s y verificación periódica con buffers DuvinDD (4.00 / 6.86 / 9.18)."
+            "Continuar con el monitoreo periódico y calibración preventiva de las sondas de pH y temperatura."
         )
     else:
         resumen = (
@@ -243,9 +243,6 @@ def aggregate_readings(
                 "dispositivo_id": r.dispositivo_id,
                 "ph": round(float(r.ph), 2),
                 "temperatura_c": round(float(r.temperatura_c), 2),
-                "tds_ppm": round(float(r.tds_ppm), 2),
-                "ec_ppm": round(float(r.ec_ppm), 2),
-                "salinidad_ppm": round(float(r.salinidad_ppm), 2),
                 "actuador_estado": bool(r.actuador_estado),
                 "modo_operacion": r.modo_operacion,
                 "calidad_dato": r.calidad_dato,
@@ -273,9 +270,6 @@ def aggregate_readings(
                 "dispositivo_id": group[-1].dispositivo_id,
                 "ph": round(sum(float(x.ph) for x in group) / n, 2),
                 "temperatura_c": round(sum(float(x.temperatura_c) for x in group) / n, 2),
-                "tds_ppm": 0.0,
-                "ec_ppm": 0.0,
-                "salinidad_ppm": 0.0,
                 "actuador_estado": any(x.actuador_estado for x in group),
                 "modo_operacion": group[-1].modo_operacion,
                 "calidad_dato": "SOSPECHOSA" if any(x.calidad_dato == "SOSPECHOSA" for x in group) else "VALIDA",

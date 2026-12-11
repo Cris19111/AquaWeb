@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Download, FileJson } from "lucide-react";
+import { Download } from "lucide-react";
 import {
   CartesianGrid,
   Legend,
@@ -12,18 +12,18 @@ import {
   YAxis,
 } from "recharts";
 import { fetchTelemetry, fetchThresholds } from "../lib/api";
-import { PARAM_META } from "../lib/demoData";
-import { exportDataJSON, exportReadingsCSV } from "../lib/exportUtils";
+import { PARAM_META } from "../lib/constants";
+import { exportReadingsCSV } from "../lib/exportUtils";
 import type { ParameterKey, ServerConfig, TelemetryReading, Threshold } from "../types";
 
 interface Props {
   config: ServerConfig;
-  onDemoFallback: (used: boolean) => void;
+  onConnectionError: (msg: string | null) => void;
 }
 
 const RANGES = ["1h", "6h", "24h", "7d", "30d"] as const;
 
-export function HistoryPage({ config, onDemoFallback }: Props) {
+export function HistoryPage({ config, onConnectionError }: Props) {
   const [range, setRange] = useState<string>("7d");
   const [aggregation, setAggregation] = useState<"raw" | "minute" | "hour">("hour");
   const [customStart, setCustomStart] = useState("");
@@ -40,17 +40,24 @@ export function HistoryPage({ config, onDemoFallback }: Props) {
     Promise.all([
       fetchTelemetry(config, range, aggregation, customStart || undefined, customEnd || undefined),
       fetchThresholds(config),
-    ]).then(([telRes, thrRes]) => {
-      if (!active) return;
-      setReadings(telRes.data);
-      setThresholds(thrRes.data);
-      onDemoFallback(telRes.usedDemo || thrRes.usedDemo);
-      setLoading(false);
-    });
+    ])
+      .then(([telData, thrData]) => {
+        if (!active) return;
+        setReadings(telData);
+        setThresholds(thrData);
+        onConnectionError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        onConnectionError(err instanceof Error ? err.message : "No se pudo cargar el histórico.");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
     return () => {
       active = false;
     };
-  }, [config, range, aggregation, customStart, customEnd, onDemoFallback]);
+  }, [config, range, aggregation, customStart, customEnd, onConnectionError]);
 
   const chartData = readings.map((r) => ({
     ...r,
@@ -93,7 +100,7 @@ export function HistoryPage({ config, onDemoFallback }: Props) {
               onChange={(e) => setAggregation(e.target.value as "raw" | "minute" | "hour")}
               className="ml-2 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
             >
-              <option value="raw">Crudo</option>
+              <option value="raw">Lecturas exactas</option>
               <option value="minute">Promedio / min</option>
               <option value="hour">Promedio / hora</option>
             </select>
@@ -120,13 +127,7 @@ export function HistoryPage({ config, onDemoFallback }: Props) {
               onClick={() => exportReadingsCSV(readings, `aquaweb_${range}_${aggregation}.csv`)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
-              <Download className="h-3.5 w-3.5" /> CSV
-            </button>
-            <button
-              onClick={() => exportDataJSON(readings, `aquaweb_${range}_${aggregation}.json`)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              <FileJson className="h-3.5 w-3.5" /> JSON
+              <Download className="h-3.5 w-3.5" /> Exportar CSV
             </button>
           </div>
         </div>
@@ -137,10 +138,10 @@ export function HistoryPage({ config, onDemoFallback }: Props) {
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-base font-bold text-slate-900">
-              Serie de Tiempo — {activeMeta.label} ({activeMeta.sensor})
+              Historial de {activeMeta.label}
             </h3>
             <p className="text-xs text-slate-500">
-              Banda verde sombreada indica el rango óptimo configurado (
+              La zona verde indica el rango óptimo configurado (
               {activeThr ? `${activeThr.min_optimo} – ${activeThr.max_optimo} ${activeThr.unidad}` : "—"}).
             </p>
           </div>
@@ -161,7 +162,7 @@ export function HistoryPage({ config, onDemoFallback }: Props) {
 
         <div className="h-80 w-full">
           {loading ? (
-            <div className="flex h-full items-center justify-center text-sm text-slate-400">Cargando serie...</div>
+            <div className="flex h-full items-center justify-center text-sm text-slate-400">Cargando historial...</div>
           ) : (
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={chartData} margin={{ top: 10, right: 20, left: 4, bottom: 5 }}>
@@ -195,9 +196,9 @@ export function HistoryPage({ config, onDemoFallback }: Props) {
       {/* Gráfica comparativa de doble eje: Temperatura vs pH */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="mb-4">
-          <h3 className="text-base font-bold text-slate-900">Análisis Comparativo de Doble Eje (Temperatura vs. pH)</h3>
+          <h3 className="text-base font-bold text-slate-900">Comparación de Temperatura vs. pH</h3>
           <p className="text-xs text-slate-500">
-            Cruce simultáneo de Temperatura superficial (DROK DS18B20) y pH (PH0-14 + ADS1115).
+            Evolución conjunta de temperatura del agua y nivel de pH en el periodo seleccionado.
           </p>
         </div>
 

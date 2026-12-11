@@ -9,7 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.config import settings
-from backend.models import Dispositivo, EventoComunicacion, OrdenControl, utcnow
+from backend.models import Dispositivo, Estanque, EventoComunicacion, OrdenControl, utcnow
 from backend.services.telemetry_processor import ensure_default_entities
 from backend.services.ws_manager import LiveWebSocketManager
 
@@ -69,6 +69,8 @@ class ConnectivityMonitor:
         db.flush()
 
         if self.ws is not None:
+            est = db.get(Estanque, device.estanque_id)
+            owner_id = str(est.user_id) if est and est.user_id else None
             self.ws.broadcast_threadsafe(
                 {
                     "event": "connectivity",
@@ -78,7 +80,8 @@ class ConnectivityMonitor:
                     "gravedad": evt.gravedad,
                     "detalle": detalle,
                     "registrado_en": ts.isoformat(),
-                }
+                },
+                target_user_id=owner_id,
             )
         return evt
 
@@ -147,6 +150,7 @@ class ConnectivityMonitor:
                 orden.estado = ack.estado
                 orden.detalle_respuesta = ack.detalle
                 orden.actualizada_en = ts
+                owner_id: str | None = None
                 if ack.estado == "APLICADA":
                     device = db.get(Dispositivo, orden.dispositivo_id)
                     if device is not None:
@@ -154,6 +158,15 @@ class ConnectivityMonitor:
                             device.modo_operacion = orden.payload_json["modo"]
                         if "actuador" in orden.payload_json:
                             device.actuador_activo = bool(orden.payload_json["actuador"])
+                        est = db.get(Estanque, device.estanque_id)
+                        if est and est.user_id:
+                            owner_id = str(est.user_id)
+                else:
+                    device = db.get(Dispositivo, orden.dispositivo_id)
+                    if device is not None:
+                        est = db.get(Estanque, device.estanque_id)
+                        if est and est.user_id:
+                            owner_id = str(est.user_id)
                 db.commit()
                 if self.ws is not None:
                     self.ws.broadcast_threadsafe(
@@ -163,7 +176,8 @@ class ConnectivityMonitor:
                             "estado": ack.estado,
                             "detalle": ack.detalle,
                             "actualizada_en": ts.isoformat(),
-                        }
+                        },
+                        target_user_id=owner_id,
                     )
                 return True
         except SQLAlchemyError as err:

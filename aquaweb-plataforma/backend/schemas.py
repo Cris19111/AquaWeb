@@ -22,16 +22,13 @@ def _validate_strict_finite_number(value: Any, field_name: str, lo: float, hi: f
 
 
 class TelemetryPayloadIn(BaseModel):
-    """Valida tramas MQTT entrantes (pH y Temperatura activos; legado opcional en 0.0)."""
+    """Valida tramas MQTT entrantes (pH y Temperatura activos)."""
 
     model_config = ConfigDict(extra="ignore")
 
     device_id: str | None = None
     ph: Any
     temperatura_c: Any
-    tds_ppm: Any = 0.0
-    ec_ppm: Any = 0.0
-    salinidad_ppm: Any = 0.0
     actuador_estado: bool
     modo_operacion: Literal["AUTO", "MANUAL"]
     timestamp_dispositivo: datetime | None = None
@@ -45,27 +42,6 @@ class TelemetryPayloadIn(BaseModel):
     @classmethod
     def check_temp(cls, v: Any) -> float:
         return _validate_strict_finite_number(v, "temperatura_c", *PHYSICAL_LIMITS["temperatura"])
-
-    @field_validator("tds_ppm")
-    @classmethod
-    def check_tds(cls, v: Any) -> float:
-        if v is None:
-            return 0.0
-        return _validate_strict_finite_number(v, "tds_ppm", *PHYSICAL_LIMITS["tds"])
-
-    @field_validator("ec_ppm")
-    @classmethod
-    def check_ec(cls, v: Any) -> float:
-        if v is None:
-            return 0.0
-        return _validate_strict_finite_number(v, "ec_ppm", *PHYSICAL_LIMITS["ec"])
-
-    @field_validator("salinidad_ppm")
-    @classmethod
-    def check_sal(cls, v: Any) -> float:
-        if v is None:
-            return 0.0
-        return _validate_strict_finite_number(v, "salinidad_ppm", *PHYSICAL_LIMITS["salinidad"])
 
     @field_validator("actuador_estado", mode="before")
     @classmethod
@@ -179,14 +155,28 @@ class TelemetryOut(BaseModel):
     dispositivo_id: int
     ph: float
     temperatura_c: float
-    tds_ppm: float
-    ec_ppm: float
-    salinidad_ppm: float
     actuador_estado: bool
     modo_operacion: str
     calidad_dato: str
     timestamp_dispositivo: datetime | None
     recibido_en: datetime
+
+
+class PondUpdateIn(BaseModel):
+    nombre: str | None = Field(default=None, min_length=2, max_length=120)
+    ubicacion: str | None = Field(default=None, min_length=2, max_length=180)
+    especie: str | None = Field(default=None, min_length=2, max_length=120)
+    volumen_m3: float | None = Field(default=None, gt=0, le=1000000)
+
+
+class EstanqueOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    nombre: str
+    ubicacion: str
+    especie: str
+    volumen_m3: float
 
 
 class AlertOut(BaseModel):
@@ -293,3 +283,32 @@ class AnalyticsSummaryOut(BaseModel):
     correlaciones: list[CorrelationOut] = Field(default_factory=list)
     diagnostico: DeterministicDiagnosisOut
     violaciones_por_franja: dict[str, int]
+
+
+class AuthUserOut(BaseModel):
+    id: str
+    email: str | None = None
+
+
+class PdfReportOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    user_id: str
+    estanque_id: int
+    dispositivo_id: int
+    rango: str
+    nombre_archivo: str
+    storage_bucket: str
+    storage_path: str
+    tamano_bytes: int
+    indice_salud_pct: float | None = None
+    uptime_pct: float | None = None
+    pearson_temp_ph: float | None = None
+    total_lecturas: int
+    creado_en: datetime
+
+    @field_validator("user_id", mode="before")
+    @classmethod
+    def coerce_user_id(cls, v: Any) -> str:
+        return str(v)

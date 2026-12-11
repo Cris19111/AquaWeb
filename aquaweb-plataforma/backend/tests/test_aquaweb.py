@@ -22,11 +22,14 @@ from backend.main import app
 from backend.models import (
     Alerta,
     Dispositivo,
+    Estanque,
     EventoComunicacion,
     LecturaTelemetria,
     MensajeRechazado,
     OrdenControl,
+    ReportePdf,
 )
+from backend.services.auth import AuthUser, get_current_user
 from backend.services.buffer import LocalTelemetryBuffer
 from backend.services.connectivity_monitor import ConnectivityMonitor
 from backend.services.telemetry_processor import (
@@ -68,6 +71,9 @@ def api_client(test_session_factory: sessionmaker, tmp_path: Path) -> Generator[
 
     prev_mqtt = settings.mqtt_enabled
     prev_db_url = settings.database_url
+    prev_auth_req = settings.auth_required
+    prev_sb_secret = settings.supabase_secret_key
+    prev_reports_dir = settings.local_reports_dir
     prev_engine = db_mod.engine
     prev_bind = db_mod.SessionLocal.kw.get("bind")
     prev_engine_name = db_mod._active_db_engine_name
@@ -75,6 +81,9 @@ def api_client(test_session_factory: sessionmaker, tmp_path: Path) -> Generator[
     prev_mon_sf = main_mod.connectivity_monitor.session_factory
 
     settings.mqtt_enabled = False
+    settings.auth_required = False
+    settings.supabase_secret_key = ""
+    settings.local_reports_dir = str(tmp_path / "reports")
     settings.database_url = f"sqlite:///{(tmp_path / 'api_lifespan.db').as_posix()}"
     main_mod.telemetry_processor.session_factory = test_session_factory
     main_mod.connectivity_monitor.session_factory = test_session_factory
@@ -87,6 +96,9 @@ def api_client(test_session_factory: sessionmaker, tmp_path: Path) -> Generator[
     finally:
         settings.mqtt_enabled = prev_mqtt
         settings.database_url = prev_db_url
+        settings.auth_required = prev_auth_req
+        settings.supabase_secret_key = prev_sb_secret
+        settings.local_reports_dir = prev_reports_dir
         db_mod.engine = prev_engine
         if prev_bind is not None:
             db_mod.SessionLocal.configure(bind=prev_bind)
@@ -274,8 +286,11 @@ def test_fastapi_endpoints_auth_and_validation(api_client: TestClient, test_sess
 
     ov = api_client.get("/api/overview")
     assert ov.status_code == 200
-    assert ov.json()["dispositivo"]["client_id_mqtt"] == "estanque-01"
-    assert len(ov.json()["umbrales"]) == 2
+    ov_json = ov.json()
+    assert ov_json["dispositivo"]["client_id_mqtt"] == "estanque-01"
+    assert ov_json["estanque"]["especie"] == "Por definir"
+    assert "Chame" in ov_json["estanque"]["ubicacion"]
+    assert len(ov_json["umbrales"]) == 2
 
     assert api_client.post("/api/commands", json={"modo": "MANUAL", "actuador": True}).status_code == 401
     assert (
@@ -431,3 +446,123 @@ def test_sqlite_fallback_engine_activation(tmp_path: Path):
         if prev_bind is not None:
             db_mod.SessionLocal.configure(bind=prev_bind)
         db_mod._active_db_engine_name = prev_name
+
+
+# ---------------------------------------------------------------------------
+# 9. Autenticación obligatoria rechaza peticiones sin Bearer JWT (HTTP 401)
+# ---------------------------------------------------------------------------
+def test_auth_required_rejects_unauthenticated_requests(api_client: TestClient):
+    prev_auth = settings.auth_required
+    settings.auth_required = True
+    try:
+        # /api/health sigue público para monitor de Render
+        assert api_client.get("/api/health").status_code == 200
+        # Rutas de negocio y reportes exigen JWT Bearer válido
+        assert api_client.get("/api/overview").status_code == 401
+        assert api_client.get("/api/reports").status_code == 401
+        assert api_client.post("/api/reports/pdf").status_code == 401
+        assert api_client.get("/api/overview", headers={"Authorization": "Bearer token.invalido.jwt"}).status_code == 401
+    finally:
+        settings.auth_required = prev_auth
+
+
+# ---------------------------------------------------------------------------
+# 10. Aislamiento estricto multi-usuario (Usuario A vs Usuario B)
+# ---------------------------------------------------------------------------
+def test_multi_user_data_isolation(api_client: TestClient):
+    user_a = AuthUser(id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", email="user_a@aquaweb.test")
+    user_b = AuthUser(id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", email="user_b@aquaweb.test")
+    current = {"user": user_a}
+    app.dependency_overrides[get_current_user] = lambda: current["user"]
+    headers = {"X-API-Key": settings.api_key}
+
+    # Usuario A reclama estanque-01 e inyecta alerta + genera reporte PDF
+    ov_a = api_client.get("/api/overview")
+    assert ov_a.status_code == 200
+    assert ov_a.json()["dispositivo"]["client_id_mqtt"] == "estanque-01"
+
+    assert api_client.post("/api/simulate/scenario", headers=headers, json={"escenario": "acidez_critica"}).status_code == 200
+    alerts_a = api_client.get("/api/alerts").json()
+    assert len(alerts_a) >= 1
+    alert_id_a = alerts_a[0]["id"]
+
+    rep_a = api_client.post("/api/reports/pdf?range=7d")
+    assert rep_a.status_code == 201
+    rep_id_a = rep_a.json()["id"]
+
+    # Usuario B inicia sesión: recibe su propio estanque aislado y 0 acceso a datos de A
+    current["user"] = user_b
+    ov_b = api_client.get("/api/overview")
+    assert ov_b.status_code == 200
+    assert ov_b.json()["dispositivo"]["client_id_mqtt"] != "estanque-01"
+    assert ov_b.json()["ultima_lectura"] is None
+    assert api_client.get("/api/alerts").json() == []
+    assert api_client.get("/api/reports").json() == []
+
+    # Usuario B no puede modificar alerta ni descargar/eliminar reporte de Usuario A
+    assert api_client.patch(f"/api/alerts/{alert_id_a}", json={"estado": "RESUELTA"}).status_code == 404
+    assert api_client.get(f"/api/reports/{rep_id_a}/download").status_code == 404
+    assert api_client.delete(f"/api/reports/{rep_id_a}").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# 11. Generación, almacenamiento, listado, descarga y borrado de Reportes PDF
+# ---------------------------------------------------------------------------
+def test_pdf_report_generation_storage_and_download(api_client: TestClient, test_session_factory: sessionmaker):
+    user_a = AuthUser(id="cccccccc-cccc-4ccc-8ccc-cccccccccccc", email="pdf_owner@aquaweb.test")
+    app.dependency_overrides[get_current_user] = lambda: user_a
+
+    # Sembrar lecturas en estanque-01 antes de generar PDF
+    with test_session_factory() as db:
+        seed_demo_history_if_empty(db, "estanque-01")
+        db.commit()
+
+    res_create = api_client.post("/api/reports/pdf?range=7d")
+    assert res_create.status_code == 201
+    meta = res_create.json()
+    assert meta["user_id"] == user_a.id
+    assert meta["tamano_bytes"] > 500
+    assert meta["storage_path"].startswith(user_a.id + "/")
+
+    res_list = api_client.get("/api/reports")
+    assert res_list.status_code == 200
+    assert len(res_list.json()) == 1
+
+    res_dl = api_client.get(f"/api/reports/{meta['id']}/download")
+    assert res_dl.status_code == 200
+    assert res_dl.headers["content-type"] == "application/pdf"
+    assert res_dl.content.startswith(b"%PDF-")
+
+    res_del = api_client.delete(f"/api/reports/{meta['id']}")
+    assert res_del.status_code == 204
+    assert api_client.get("/api/reports").json() == []
+    assert api_client.get(f"/api/reports/{meta['id']}/download").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# 12. Edición de datos del estanque (PATCH /api/pond) sin columnas obsoletas
+# ---------------------------------------------------------------------------
+def test_update_pond_info_and_strict_two_parameters(api_client: TestClient):
+    headers = {"X-API-Key": settings.api_key}
+    ov_before = api_client.get("/api/overview").json()
+    if ov_before["ultima_lectura"] is not None:
+        for legacy_key in ("tds_ppm", "ec_ppm", "salinidad_ppm"):
+            assert legacy_key not in ov_before["ultima_lectura"]
+
+    assert api_client.patch("/api/pond", json={"especie": "Tilapia"}).status_code == 401
+
+    res_patch = api_client.patch(
+        "/api/pond",
+        headers=headers,
+        json={
+            "nombre": "Estanque Chame Norte",
+            "ubicacion": "Chame, Panamá Oeste, Panamá",
+            "especie": "Tilapia",
+            "volumen_m3": 5200.0,
+        },
+    )
+    assert res_patch.status_code == 200
+    body = res_patch.json()
+    assert body["nombre"] == "Estanque Chame Norte"
+    assert body["especie"] == "Tilapia"
+    assert body["volumen_m3"] == 5200.0

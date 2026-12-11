@@ -10,7 +10,7 @@ import logging
 from typing import Any
 import uuid
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Response, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
@@ -32,6 +32,7 @@ from backend.models import (
     LecturaTelemetria,
     MensajeRechazado,
     OrdenControl,
+    ReportePdf,
     UmbralParametro,
     utcnow,
 )
@@ -39,11 +40,15 @@ from backend.schemas import (
     AlertActionRequest,
     AlertOut,
     AnalyticsSummaryOut,
+    AuthUserOut,
     BulkAlertActionRequest,
     CommEventOut,
     CommandOut,
     ControlCommandRequest,
     DeviceOut,
+    EstanqueOut,
+    PdfReportOut,
+    PondUpdateIn,
     RejectedMessageOut,
     SimulateScenarioRequest,
     ThresholdOut,
@@ -55,12 +60,20 @@ from backend.services.analytics import (
     compute_deterministic_diagnosis,
     compute_uptime_pct,
 )
+from backend.services.auth import AuthUser, get_current_user, verify_supabase_jwt, verify_write_access
 from backend.services.buffer import LocalTelemetryBuffer
 from backend.services.connectivity_monitor import ConnectivityMonitor
 from backend.services.mqtt_worker import AquaWebMQTTWorker
+from backend.services.pdf_reports import (
+    build_aquaculture_pdf_bytes,
+    delete_pdf_from_storage,
+    download_pdf_from_storage,
+    upload_pdf_to_storage,
+)
 from backend.services.telemetry_processor import (
     TelemetryProcessor,
     ensure_default_entities,
+    ensure_user_pond_and_device,
     seed_demo_history_if_empty,
 )
 from backend.services.ws_manager import ws_manager
@@ -100,25 +113,15 @@ def _resolve_range_window(
     return end_dt - deltas.get(range_preset, timedelta(hours=24)), end_dt
 
 
-def verify_api_key(x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> None:
-    """Protege endpoints críticos de control remoto, umbrales, alertas masivas y laboratorio."""
-    if not settings.api_key:
-        return
-    if not x_api_key or x_api_key != settings.api_key:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Cabecera X-API-Key inválida o ausente.",
-        )
-
-
-def _get_target_device(db: Session, device_id: str | None = None) -> Dispositivo:
-    target = device_id or settings.mqtt_device_id
-    device = db.scalar(select(Dispositivo).where(Dispositivo.client_id_mqtt == target))
-    if device is None:
-        device = db.scalar(select(Dispositivo).order_by(Dispositivo.id.asc()))
-    if device is None:
-        device = ensure_default_entities(db, target)
-        db.commit()
+def _get_user_device(
+    db: Session,
+    user: AuthUser,
+    device_id: str | None = None,
+) -> Dispositivo:
+    """Obtiene el dispositivo perteneciente exclusivamente al usuario autenticado."""
+    device = ensure_user_pond_and_device(db, user, requested_device_id=device_id)
+    db.commit()
+    db.refresh(device)
     return device
 
 
@@ -144,8 +147,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="AquaWeb IoT API",
-    description="Plataforma determinística de telemetría (pH y Temperatura), alertas y analítica acuícola (sin IA/ML).",
-    version="1.1.0",
+    description="Plataforma determinística de telemetría (pH y Temperatura), autenticación por usuario y reportes PDF en Supabase Storage.",
+    version="1.2.0",
     lifespan=lifespan,
 )
 
@@ -168,26 +171,77 @@ def health_check() -> dict[str, Any]:
         "db_engine": get_active_db_engine_name(),
         "mqtt_connected": mqtt_worker.connected,
         "buffer_pending": telemetry_buffer.pending_count(),
+        "auth_required": settings.auth_required,
         "timestamp": utcnow().isoformat(),
     }
 
 
+@app.get("/api/auth/me")
+def get_auth_me(
+    current_user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    device = _get_user_device(db, current_user)
+    estanque = db.get(Estanque, device.estanque_id)
+    return {
+        "user": AuthUserOut(id=current_user.id, email=current_user.email).model_dump(mode="json"),
+        "estanque": {
+            "id": estanque.id,
+            "nombre": estanque.nombre,
+            "ubicacion": estanque.ubicacion,
+            "especie": estanque.especie,
+            "volumen_m3": float(estanque.volumen_m3),
+        }
+        if estanque
+        else None,
+        "dispositivo": DeviceOut.model_validate(device).model_dump(mode="json"),
+    }
+
+
+@app.patch("/api/pond", response_model=EstanqueOut, dependencies=[Depends(verify_write_access)])
+def update_user_pond(
+    body: PondUpdateIn,
+    device_id: str | None = Query(default=None),
+    current_user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Estanque:
+    device = _get_user_device(db, current_user, device_id)
+    estanque = db.get(Estanque, device.estanque_id)
+    if estanque is None or str(estanque.user_id) != current_user.id:
+        raise HTTPException(status_code=404, detail="Estanque no encontrado.")
+    if body.nombre is not None:
+        estanque.nombre = body.nombre.strip()
+    if body.ubicacion is not None:
+        estanque.ubicacion = body.ubicacion.strip()
+    if body.especie is not None:
+        estanque.especie = body.especie.strip()
+    if body.volumen_m3 is not None:
+        estanque.volumen_m3 = round(float(body.volumen_m3), 2)
+    db.commit()
+    db.refresh(estanque)
+    return estanque
+
+
 @app.get("/api/devices", response_model=list[DeviceOut])
-def list_devices(db: Session = Depends(get_db)) -> list[Dispositivo]:
-    devices = list(db.scalars(select(Dispositivo).order_by(Dispositivo.id.asc())))
-    if not devices:
-        dev = ensure_default_entities(db, settings.mqtt_device_id)
-        db.commit()
-        devices = [dev]
-    return devices
+def list_devices(
+    current_user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[Dispositivo]:
+    dev = _get_user_device(db, current_user)
+    pond_ids = list(db.scalars(select(Estanque.id).where(Estanque.user_id == current_user.id)))
+    devices = list(
+        db.scalars(select(Dispositivo).where(Dispositivo.estanque_id.in_(pond_ids)).order_by(Dispositivo.id.asc()))
+    )
+    return devices or [dev]
 
 
 @app.get("/api/overview")
 def get_overview(
     device_id: str | None = Query(default=None),
+    current_user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    device = _get_target_device(db, device_id)
+    device = _get_user_device(db, current_user, device_id)
     estanque = db.get(Estanque, device.estanque_id)
     latest_twenty = list(
         db.scalars(
@@ -229,9 +283,6 @@ def get_overview(
             "id": r.id,
             "ph": float(r.ph),
             "temperatura_c": float(r.temperatura_c),
-            "tds_ppm": float(r.tds_ppm),
-            "ec_ppm": float(r.ec_ppm),
-            "salinidad_ppm": float(r.salinidad_ppm),
             "actuador_estado": bool(r.actuador_estado),
             "modo_operacion": r.modo_operacion,
             "calidad_dato": r.calidad_dato,
@@ -269,9 +320,10 @@ def get_telemetry(
     end: datetime | None = Query(default=None),
     aggregation: str = Query(default="raw", pattern="^(raw|minute|hour)$"),
     limit: int = Query(default=2000, ge=1, le=10000),
+    current_user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    device = _get_target_device(db, device_id)
+    device = _get_user_device(db, current_user, device_id)
     start_dt, end_dt = _resolve_range_window(range_preset, start, end)
     rows = list(
         db.scalars(
@@ -302,9 +354,10 @@ def get_analytics(
     range_preset: str = Query(default="7d", alias="range"),
     start: datetime | None = Query(default=None),
     end: datetime | None = Query(default=None),
+    current_user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> AnalyticsSummaryOut:
-    device = _get_target_device(db, device_id)
+    device = _get_user_device(db, current_user, device_id)
     start_dt, end_dt = _resolve_range_window(range_preset, start, end)
     return compute_descriptive_analytics(db, device, start_dt, end_dt)
 
@@ -316,9 +369,10 @@ def list_alerts(
     severidad: str | None = Query(default=None),
     parametro: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
+    current_user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[Alerta]:
-    device = _get_target_device(db, device_id)
+    device = _get_user_device(db, current_user, device_id)
     stmt = select(Alerta).where(Alerta.dispositivo_id == device.id)
     if estado:
         stmt = stmt.where(Alerta.estado == estado)
@@ -334,11 +388,17 @@ def list_alerts(
 def update_alert_status(
     alert_id: int,
     body: AlertActionRequest,
+    current_user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Alerta:
     alerta = db.get(Alerta, alert_id)
     if alerta is None:
         raise HTTPException(status_code=404, detail="Alerta no encontrada.")
+    device = db.get(Dispositivo, alerta.dispositivo_id)
+    estanque = db.get(Estanque, device.estanque_id) if device else None
+    if estanque is None or str(estanque.user_id) != current_user.id:
+        raise HTTPException(status_code=404, detail="Alerta no encontrada.")
+
     alerta.estado = body.estado
     if body.estado == "RESUELTA":
         alerta.resuelta_en = utcnow()
@@ -347,14 +407,15 @@ def update_alert_status(
     return alerta
 
 
-@app.post("/api/alerts/bulk", dependencies=[Depends(verify_api_key)])
+@app.post("/api/alerts/bulk", dependencies=[Depends(verify_write_access)])
 def bulk_update_alerts(
     body: BulkAlertActionRequest,
     device_id: str | None = Query(default=None),
+    current_user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Reconoce o resuelve masivamente alertas activas del dispositivo."""
-    device = _get_target_device(db, device_id)
+    """Reconoce o resuelve masivamente alertas activas del dispositivo del usuario."""
+    device = _get_user_device(db, current_user, device_id)
     target_states = ("ACTIVA",) if body.estado == "RECONOCIDA" else ("ACTIVA", "RECONOCIDA")
     alertas = list(
         db.scalars(
@@ -371,7 +432,8 @@ def bulk_update_alerts(
             al.resuelta_en = now
     db.commit()
     ws_manager.broadcast_threadsafe(
-        {"event": "alerts_bulk", "device_id": device.client_id_mqtt, "estado": body.estado, "updated": len(alertas)}
+        {"event": "alerts_bulk", "device_id": device.client_id_mqtt, "estado": body.estado, "updated": len(alertas)},
+        target_user_id=current_user.id,
     )
     return {"updated": len(alertas), "estado": body.estado}
 
@@ -381,9 +443,10 @@ def get_connectivity_events(
     device_id: str | None = Query(default=None),
     range_preset: str = Query(default="7d", alias="range"),
     limit: int = Query(default=100, ge=1, le=500),
+    current_user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    device = _get_target_device(db, device_id)
+    device = _get_user_device(db, current_user, device_id)
     start_dt, end_dt = _resolve_range_window(range_preset, None, None)
     events = list(
         db.scalars(
@@ -406,9 +469,10 @@ def get_connectivity_events(
 def get_data_quality(
     device_id: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
+    current_user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    device = _get_target_device(db, device_id)
+    device = _get_user_device(db, current_user, device_id)
     suspicious = list(
         db.scalars(
             select(LecturaTelemetria)
@@ -422,7 +486,10 @@ def get_data_quality(
     )
     rejected = list(
         db.scalars(
-            select(MensajeRechazado).order_by(desc(MensajeRechazado.recibido_en)).limit(limit)
+            select(MensajeRechazado)
+            .where(MensajeRechazado.dispositivo_id == device.id)
+            .order_by(desc(MensajeRechazado.recibido_en))
+            .limit(limit)
         )
     )
     return {
@@ -436,9 +503,10 @@ def get_data_quality(
 @app.get("/api/thresholds", response_model=list[ThresholdOut])
 def get_thresholds(
     device_id: str | None = Query(default=None),
+    current_user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[UmbralParametro]:
-    device = _get_target_device(db, device_id)
+    device = _get_user_device(db, current_user, device_id)
     return list(
         db.scalars(
             select(UmbralParametro)
@@ -451,13 +519,14 @@ def get_thresholds(
     )
 
 
-@app.put("/api/thresholds", response_model=ThresholdOut, dependencies=[Depends(verify_api_key)])
+@app.put("/api/thresholds", response_model=ThresholdOut, dependencies=[Depends(verify_write_access)])
 def update_threshold(
     body: ThresholdUpdateRequest,
     device_id: str | None = Query(default=None),
+    current_user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> UmbralParametro:
-    device = _get_target_device(db, device_id)
+    device = _get_user_device(db, current_user, device_id)
     umbral = db.scalar(
         select(UmbralParametro).where(
             UmbralParametro.estanque_id == device.estanque_id,
@@ -498,9 +567,10 @@ def update_threshold(
 def list_commands(
     device_id: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
+    current_user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[OrdenControl]:
-    device = _get_target_device(db, device_id)
+    device = _get_user_device(db, current_user, device_id)
     return list(
         db.scalars(
             select(OrdenControl)
@@ -515,14 +585,15 @@ def list_commands(
     "/api/commands",
     response_model=CommandOut,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(verify_api_key)],
+    dependencies=[Depends(verify_write_access)],
 )
 def send_control_command(
     body: ControlCommandRequest,
     device_id: str | None = Query(default=None),
+    current_user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> OrdenControl:
-    device = _get_target_device(db, device_id)
+    device = _get_user_device(db, current_user, device_id)
     if device.estado_conexion == "OFFLINE":
         raise HTTPException(
             status_code=422,
@@ -567,14 +638,15 @@ def send_control_command(
     return orden
 
 
-@app.post("/api/simulate/scenario", dependencies=[Depends(verify_api_key)])
+@app.post("/api/simulate/scenario", dependencies=[Depends(verify_write_access)])
 def simulate_laboratory_scenario(
     body: SimulateScenarioRequest,
     device_id: str | None = Query(default=None),
+    current_user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Ejecuta un escenario determinístico del Laboratorio de Pruebas por el pipeline real."""
-    device = _get_target_device(db, device_id)
+    """Ejecuta un escenario determinístico del Laboratorio sobre el dispositivo del usuario."""
+    device = _get_user_device(db, current_user, device_id)
     dev_id = device.client_id_mqtt
     topic_tel = f"{settings.topic_prefix(dev_id)}/telemetria"
     now = utcnow()
@@ -634,7 +706,6 @@ def simulate_laboratory_scenario(
         connectivity_monitor.handle_status_message(dev_id, b"OFFLINE", retain=False, now=now)
         return {"escenario": esc, "detalle": "Simulado Testamento LWT OFFLINE."}
 
-    # normalizar
     for i in range(telemetry_processor.resolve_cycles):
         res = _inject(7.85 + i * 0.02, 27.1 + i * 0.05, False, offset_s=i * 5)
     return {
@@ -644,9 +715,143 @@ def simulate_laboratory_scenario(
     }
 
 
+# ---------------------------------------------------------------------------
+# Gestión de Reportes PDF por Usuario (Supabase Storage)
+# ---------------------------------------------------------------------------
+@app.get("/api/reports", response_model=list[PdfReportOut])
+def list_pdf_reports(
+    current_user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[ReportePdf]:
+    return list(
+        db.scalars(
+            select(ReportePdf)
+            .where(ReportePdf.user_id == current_user.id)
+            .order_by(desc(ReportePdf.creado_en))
+            .limit(50)
+        )
+    )
+
+
+@app.post("/api/reports/pdf", response_model=PdfReportOut, status_code=status.HTTP_201_CREATED)
+def generate_and_store_pdf_report(
+    range_preset: str = Query(default="7d", alias="range"),
+    device_id: str | None = Query(default=None),
+    current_user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ReportePdf:
+    device = _get_user_device(db, current_user, device_id)
+    estanque = db.get(Estanque, device.estanque_id)
+    start_dt, end_dt = _resolve_range_window(range_preset, None, None)
+    analytics = compute_descriptive_analytics(db, device, start_dt, end_dt)
+    alerts = list(
+        db.scalars(
+            select(Alerta)
+            .where(Alerta.dispositivo_id == device.id)
+            .order_by(desc(Alerta.creada_en))
+            .limit(20)
+        )
+    )
+    pdf_bytes = build_aquaculture_pdf_bytes(
+        estanque=estanque,
+        device=device,
+        analytics=analytics,
+        alerts=alerts,
+        owner_email=current_user.email,
+        range_preset=range_preset,
+    )
+    ts_slug = utcnow().strftime("%Y%m%d_%H%M%S")
+    uid_short = uuid.uuid4().hex[:6]
+    filename = f"aquaweb_{device.client_id_mqtt}_{range_preset}_{ts_slug}.pdf"
+    storage_path = f"{current_user.id}/{ts_slug}_{uid_short}_{range_preset}.pdf"
+
+    try:
+        upload_pdf_to_storage(storage_path, pdf_bytes, user_jwt=current_user.access_token)
+    except Exception as err:
+        logger.error("Error subiendo reporte PDF a Storage: %s", err)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"No se pudo guardar el PDF en Supabase Storage: {err}",
+        ) from err
+
+    record = ReportePdf(
+        user_id=current_user.id,
+        estanque_id=device.estanque_id,
+        dispositivo_id=device.id,
+        rango=range_preset,
+        nombre_archivo=filename,
+        storage_bucket=settings.supabase_storage_bucket,
+        storage_path=storage_path,
+        tamano_bytes=len(pdf_bytes),
+        indice_salud_pct=analytics.indice_salud_pct,
+        uptime_pct=analytics.uptime_pct,
+        pearson_temp_ph=analytics.pearson_temp_ph,
+        total_lecturas=analytics.total_lecturas,
+    )
+    db.add(record)
+    db.commit()
+    db.refresh(record)
+    return record
+
+
+@app.get("/api/reports/{report_id}/download")
+def download_pdf_report(
+    report_id: int,
+    current_user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    record = db.get(ReportePdf, report_id)
+    if record is None or str(record.user_id) != current_user.id:
+        raise HTTPException(status_code=404, detail="Reporte PDF no encontrado.")
+    try:
+        pdf_bytes = download_pdf_from_storage(record.storage_path, user_jwt=current_user.access_token)
+    except FileNotFoundError as err:
+        raise HTTPException(status_code=404, detail="Archivo PDF no encontrado en Storage.") from err
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{record.nombre_archivo}"'},
+    )
+
+
+@app.delete("/api/reports/{report_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_pdf_report(
+    report_id: int,
+    current_user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    record = db.get(ReportePdf, report_id)
+    if record is None or str(record.user_id) != current_user.id:
+        raise HTTPException(status_code=404, detail="Reporte PDF no encontrado.")
+    delete_pdf_from_storage(record.storage_path, user_jwt=current_user.access_token)
+    db.delete(record)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @app.websocket("/ws/live")
-async def websocket_live(websocket: WebSocket) -> None:
-    await ws_manager.connect(websocket)
+async def websocket_live(
+    websocket: WebSocket,
+    token: str | None = Query(default=None),
+) -> None:
+    user_id: str | None = None
+    if settings.auth_required:
+        if not token:
+            await websocket.close(code=1008)
+            return
+        try:
+            user = verify_supabase_jwt(token)
+            user_id = user.id
+        except HTTPException:
+            await websocket.close(code=1008)
+            return
+    elif token:
+        try:
+            user_id = verify_supabase_jwt(token).id
+        except HTTPException:
+            user_id = None
+
+    await ws_manager.connect(websocket, user_id=user_id)
     try:
         await websocket.send_json({"event": "connected", "timestamp": utcnow().isoformat()})
         while True:

@@ -1,45 +1,33 @@
 import { useCallback, useEffect, useState } from "react";
-import { FlaskConical, Lock, Power, RotateCcw, Save, SlidersHorizontal } from "lucide-react";
+import { MapPin, Power, Save, SlidersHorizontal } from "lucide-react";
 import {
   fetchCommands,
   fetchThresholds,
-  runLaboratoryScenarioApi,
   sendControlCommandApi,
+  updatePondApi,
   updateThresholdApi,
 } from "../lib/api";
-import { PARAM_META } from "../lib/demoData";
-import type {
-  ControlCommand,
-  LaboratoryScenario,
-  OverviewResponse,
-  ParameterKey,
-  ServerConfig,
-  Threshold,
-} from "../types";
+import { PARAM_META } from "../lib/constants";
+import type { ControlCommand, OverviewResponse, ParameterKey, ServerConfig, Threshold } from "../types";
 
 interface Props {
   config: ServerConfig;
   overview: OverviewResponse | null;
   onRefresh: () => void;
-  onDemoFallback: (used: boolean) => void;
+  onConnectionError: (msg: string | null) => void;
   liveTick?: number;
 }
 
-const LAB_SCENARIOS: Array<{ id: LaboratoryScenario; label: string; desc: string; tone: string }> = [
-  { id: "acidez_critica", label: "Acidez Crítica (pH 5.15)", desc: "Alerta crítica + bomba ON", tone: "border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100" },
-  { id: "alcalinidad_alta", label: "Alcalinidad Alta (pH 10.45)", desc: "Riesgo NH3 tóxico", tone: "border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100" },
-  { id: "estres_termico", label: "Estrés Térmico (33.8 °C)", desc: "Supera 30.0 °C óptimo", tone: "border-orange-200 bg-orange-50 text-orange-800 hover:bg-orange-100" },
-  { id: "frio_extremo", label: "Frío Extremo (16.5 °C)", desc: "Hipometabolismo L. vannamei", tone: "border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100" },
-  { id: "sonda_congelada", label: "Sonda Congelada", desc: "5 lecturas idénticas -> SOSPECHOSA", tone: "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100" },
-  { id: "salto_abrupto", label: "Salto Abrupto ΔpH", desc: "Salto > 2.5 pH en 5 s -> SOSPECHOSA", tone: "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100" },
-  { id: "trama_corrupta", label: "Trama Corrupta / NaN", desc: "Audita en mensajes_rechazados", tone: "border-slate-300 bg-slate-100 text-slate-800 hover:bg-slate-200" },
-  { id: "silencio_sin_datos", label: "Silencio (SIN_DATOS)", desc: "Transición a SIN_DATOS", tone: "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100" },
-];
-
-export function ControlPage({ config, overview, onRefresh, onDemoFallback, liveTick = 0 }: Props) {
+export function ControlPage({ config, overview, onRefresh, onConnectionError, liveTick = 0 }: Props) {
   const [thresholds, setThresholds] = useState<Threshold[]>([]);
   const [edits, setEdits] = useState<Record<string, { min: string; max: string }>>({});
   const [commands, setCommands] = useState<ControlCommand[]>([]);
+  const [pondForm, setPondForm] = useState({
+    nombre: overview?.estanque?.nombre || "Estanque #1 - Chame",
+    ubicacion: overview?.estanque?.ubicacion || "Chame, Panamá Oeste, Panamá",
+    especie: overview?.estanque?.especie || "Por definir",
+    volumen_m3: String(overview?.estanque?.volumen_m3 || 4500),
+  });
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [confirmAction, setConfirmAction] = useState<{
     title: string;
@@ -47,18 +35,33 @@ export function ControlPage({ config, overview, onRefresh, onDemoFallback, liveT
     run: () => Promise<void>;
   } | null>(null);
 
-  const load = useCallback(() => {
-    Promise.all([fetchThresholds(config), fetchCommands(config)]).then(([tRes, cRes]) => {
-      setThresholds(tRes.data);
-      const map: Record<string, { min: string; max: string }> = {};
-      tRes.data.forEach((u) => {
-        map[u.parametro] = { min: String(u.min_optimo), max: String(u.max_optimo) };
+  useEffect(() => {
+    if (overview?.estanque) {
+      setPondForm({
+        nombre: overview.estanque.nombre,
+        ubicacion: overview.estanque.ubicacion,
+        especie: overview.estanque.especie,
+        volumen_m3: String(overview.estanque.volumen_m3),
       });
-      setEdits(map);
-      setCommands(cRes.data);
-      onDemoFallback(tRes.usedDemo || cRes.usedDemo);
-    });
-  }, [config, onDemoFallback]);
+    }
+  }, [overview?.estanque]);
+
+  const load = useCallback(() => {
+    Promise.all([fetchThresholds(config), fetchCommands(config)])
+      .then(([thrData, cmdData]) => {
+        setThresholds(thrData);
+        const map: Record<string, { min: string; max: string }> = {};
+        thrData.forEach((u) => {
+          map[u.parametro] = { min: String(u.min_optimo), max: String(u.max_optimo) };
+        });
+        setEdits(map);
+        setCommands(cmdData);
+        onConnectionError(null);
+      })
+      .catch((err) => {
+        onConnectionError(err instanceof Error ? err.message : "No se pudieron cargar los controles.");
+      });
+  }, [config, onConnectionError]);
 
   useEffect(() => {
     load();
@@ -78,19 +81,32 @@ export function ControlPage({ config, overview, onRefresh, onDemoFallback, liveT
       load();
       onRefresh();
     } catch (err) {
-      setFeedback({ type: "err", text: err instanceof Error ? err.message : "Error ejecutando orden." });
+      setFeedback({ type: "err", text: err instanceof Error ? err.message : "Error ejecutando acción." });
     }
   };
 
-  const runScenario = async (escenario: LaboratoryScenario) => {
+  const handleSavePond = async (e: React.FormEvent) => {
+    e.preventDefault();
     setFeedback(null);
+    const vol = Number(pondForm.volumen_m3);
+    if (!Number.isFinite(vol) || vol <= 0) {
+      setFeedback({ type: "err", text: "El volumen del estanque debe ser mayor a 0." });
+      return;
+    }
     try {
-      const res = await runLaboratoryScenarioApi(config, escenario);
-      setFeedback({ type: "ok", text: res.detalle });
-      load();
+      await updatePondApi(config, {
+        nombre: pondForm.nombre.trim(),
+        ubicacion: pondForm.ubicacion.trim(),
+        especie: pondForm.especie.trim() || "Por definir",
+        volumen_m3: vol,
+      });
+      setFeedback({ type: "ok", text: "Datos del estanque actualizados correctamente." });
       onRefresh();
     } catch (err) {
-      setFeedback({ type: "err", text: err instanceof Error ? err.message : "Error ejecutando escenario." });
+      setFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : "No se pudieron guardar los datos del estanque.",
+      });
     }
   };
 
@@ -111,28 +127,23 @@ export function ControlPage({ config, overview, onRefresh, onDemoFallback, liveT
         </div>
       )}
 
-      {/* Control de Modo y Actuador + Umbrales */}
+      {/* Control de Bomba + Rangos Óptimos */}
       <div className="grid gap-6 lg:grid-cols-2">
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Power className="h-5 w-5 text-sky-600" />
-              <h3 className="text-base font-bold text-slate-900">Control Remoto del Actuador (MQTT)</h3>
-            </div>
-            <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">
-              <Lock className="h-3 w-3" /> Protegido X-API-Key
-            </span>
+          <div className="flex items-center gap-2">
+            <Power className="h-5 w-5 text-sky-600" />
+            <h3 className="text-base font-bold text-slate-900">Control de Bomba</h3>
           </div>
 
           <div className="mt-5 grid grid-cols-2 gap-3">
             <button
               onClick={() =>
                 askAndRun(
-                  "Cambiar a modo AUTO",
-                  "El ESP32 retomará el control determinístico automático por umbrales.",
+                  "Cambiar a modo Automático",
+                  "La bomba se encenderá o apagará automáticamente según los rangos óptimos configurados.",
                   async () => {
                     await sendControlCommandApi(config, { modo: "AUTO" });
-                    setFeedback({ type: "ok", text: "Orden de modo AUTO enviada al broker MQTT." });
+                    setFeedback({ type: "ok", text: "Solicitud de modo Automático enviada." });
                   }
                 )
               }
@@ -142,16 +153,16 @@ export function ControlPage({ config, overview, onRefresh, onDemoFallback, liveT
                   : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
               }`}
             >
-              Modo AUTO
+              Modo Automático
             </button>
             <button
               onClick={() =>
                 askAndRun(
-                  "Cambiar a modo MANUAL",
-                  "Permite encender o apagar la bomba/aireador manualmente desde el dashboard.",
+                  "Cambiar a modo Manual",
+                  "Permite encender o apagar la bomba directamente desde esta pantalla.",
                   async () => {
                     await sendControlCommandApi(config, { modo: "MANUAL" });
-                    setFeedback({ type: "ok", text: "Orden de modo MANUAL enviada al broker MQTT." });
+                    setFeedback({ type: "ok", text: "Solicitud de modo Manual enviada." });
                   }
                 )
               }
@@ -161,21 +172,21 @@ export function ControlPage({ config, overview, onRefresh, onDemoFallback, liveT
                   : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
               }`}
             >
-              Modo MANUAL
+              Modo Manual
             </button>
           </div>
 
           <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
-            <p className="text-xs font-semibold uppercase text-slate-500">Acción Directa Relé JESSINIE / Bomba DaToo</p>
+            <p className="text-xs font-semibold uppercase text-slate-500">Acción Directa sobre la Bomba</p>
             <div className="mt-3 flex gap-3">
               <button
                 onClick={() =>
                   askAndRun(
-                    "Encender Actuador (ON)",
-                    "Se enviará modo=MANUAL y actuador=ON al dispositivo ESP32.",
+                    "Encender Bomba",
+                    "Se activará el modo Manual y se encenderá la bomba del estanque.",
                     async () => {
                       await sendControlCommandApi(config, { modo: "MANUAL", actuador: true });
-                      setFeedback({ type: "ok", text: "Orden ENCENDER actuador enviada." });
+                      setFeedback({ type: "ok", text: "Orden para encender la bomba enviada." });
                     }
                   )
                 }
@@ -183,22 +194,22 @@ export function ControlPage({ config, overview, onRefresh, onDemoFallback, liveT
                   actuadorActual ? "bg-emerald-700" : "bg-emerald-600 hover:bg-emerald-700"
                 }`}
               >
-                Encender Bomba (ON)
+                Encender Bomba
               </button>
               <button
                 onClick={() =>
                   askAndRun(
-                    "Apagar Actuador (OFF)",
-                    "Se enviará modo=MANUAL y actuador=OFF al dispositivo ESP32.",
+                    "Apagar Bomba",
+                    "Se activará el modo Manual y se apagará la bomba del estanque.",
                     async () => {
                       await sendControlCommandApi(config, { modo: "MANUAL", actuador: false });
-                      setFeedback({ type: "ok", text: "Orden APAGAR actuador enviada." });
+                      setFeedback({ type: "ok", text: "Orden para apagar la bomba enviada." });
                     }
                   )
                 }
                 className="flex-1 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-rose-700"
               >
-                Apagar Bomba (OFF)
+                Apagar Bomba
               </button>
             </div>
           </div>
@@ -208,7 +219,7 @@ export function ControlPage({ config, overview, onRefresh, onDemoFallback, liveT
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="mb-3 flex items-center gap-2">
             <SlidersHorizontal className="h-5 w-5 text-sky-600" />
-            <h3 className="text-base font-bold text-slate-900">Umbrales Óptimos (pH y Temperatura)</h3>
+            <h3 className="text-base font-bold text-slate-900">Rangos Óptimos (pH y Temperatura)</h3>
           </div>
           <div className="space-y-3">
             {thresholds.map((t) => (
@@ -250,87 +261,124 @@ export function ControlPage({ config, overview, onRefresh, onDemoFallback, liveT
                     const minVal = Number(edits[t.parametro]?.min);
                     const maxVal = Number(edits[t.parametro]?.max);
                     askAndRun(
-                      `Actualizar umbral de ${PARAM_META[t.parametro].label}`,
-                      `Nuevo rango óptimo: ${minVal} a ${maxVal} ${t.unidad}. Se actualizará la BD y se enviará al ESP32.`,
+                      `Guardar rango óptimo de ${PARAM_META[t.parametro].label}`,
+                      `Nuevo rango: ${minVal} a ${maxVal} ${t.unidad}.`,
                       async () => {
-                        await updateThresholdApi(config, {
-                          parametro: t.parametro as ParameterKey,
-                          min_optimo: minVal,
-                          max_optimo: maxVal,
+                        await updateThresholdApi(config, t.parametro as ParameterKey, minVal, maxVal);
+                        setFeedback({
+                          type: "ok",
+                          text: `Rango de ${PARAM_META[t.parametro].label} actualizado.`,
                         });
-                        setFeedback({ type: "ok", text: `Umbral de ${t.parametro} guardado y sincronizado.` });
                       }
                     );
                   }}
-                  className="col-span-2 inline-flex items-center justify-center rounded-lg bg-sky-600 p-2 text-white hover:bg-sky-700"
-                  title="Guardar umbral"
+                  className="col-span-2 inline-flex items-center justify-center gap-1 rounded-lg bg-slate-900 px-2 py-1.5 font-semibold text-white hover:bg-slate-800"
                 >
-                  <Save className="h-4 w-4" />
+                  <Save className="h-3.5 w-3.5" />
                 </button>
               </div>
             ))}
           </div>
+          <p className="mt-3 text-xs text-slate-500">
+            Rango físico permitido: pH 0.0–14.0 y Temperatura -5.0–60.0 °C.
+          </p>
         </div>
       </div>
 
-      {/* Laboratorio Interactivo de Escenarios */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <FlaskConical className="h-5 w-5 text-indigo-600" />
-            <div>
-              <h3 className="text-base font-bold text-slate-900">Laboratorio Interactivo de 8 Escenarios</h3>
-              <p className="text-xs text-slate-500">
-                Inyecta condiciones límite reales por el pipeline de validación, calidad de datos, alertas y conectividad.
-              </p>
-            </div>
+      {/* Datos del Estanque (especie configurable, ubicación Chame) */}
+      <form onSubmit={handleSavePond} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="mb-3 flex items-center gap-2">
+          <MapPin className="h-5 w-5 text-sky-600" />
+          <div>
+            <h3 className="text-base font-bold text-slate-900">Datos del Estanque</h3>
+            <p className="text-xs text-slate-500">
+              Personaliza el nombre, ubicación, especie cultivada y volumen del estanque.
+            </p>
           </div>
-          <button
-            onClick={() => runScenario("normalizar")}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700"
-          >
-            <RotateCcw className="h-3.5 w-3.5" /> Normalizar Estanque
-          </button>
         </div>
 
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {LAB_SCENARIOS.map((sc) => (
-            <button
-              key={sc.id}
-              onClick={() => runScenario(sc.id)}
-              className={`rounded-xl border p-3 text-left transition ${sc.tone}`}
-            >
-              <p className="text-xs font-bold">{sc.label}</p>
-              <p className="mt-1 text-[11px] opacity-85">{sc.desc}</p>
-            </button>
-          ))}
+          <div>
+            <label className="block text-xs font-semibold uppercase text-slate-500">Nombre</label>
+            <input
+              type="text"
+              required
+              minLength={2}
+              value={pondForm.nombre}
+              onChange={(e) => setPondForm((f) => ({ ...f, nombre: e.target.value }))}
+              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold uppercase text-slate-500">Ubicación</label>
+            <input
+              type="text"
+              required
+              minLength={2}
+              value={pondForm.ubicacion}
+              onChange={(e) => setPondForm((f) => ({ ...f, ubicacion: e.target.value }))}
+              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold uppercase text-slate-500">Especie</label>
+            <input
+              type="text"
+              required
+              minLength={2}
+              value={pondForm.especie}
+              onChange={(e) => setPondForm((f) => ({ ...f, especie: e.target.value }))}
+              placeholder="Por definir"
+              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold uppercase text-slate-500">Volumen (m³)</label>
+            <input
+              type="number"
+              required
+              step="any"
+              min={1}
+              value={pondForm.volumen_m3}
+              onChange={(e) => setPondForm((f) => ({ ...f, volumen_m3: e.target.value }))}
+              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
         </div>
-      </div>
 
-      {/* Historial de Órdenes */}
+        <div className="mt-4 flex justify-end">
+          <button
+            type="submit"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-bold text-white hover:bg-sky-700"
+          >
+            <Save className="h-3.5 w-3.5" /> Guardar Datos del Estanque
+          </button>
+        </div>
+      </form>
+
+      {/* Historial de acciones del operador */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h3 className="mb-3 text-base font-bold text-slate-900">Historial en Vivo de Órdenes Remotas</h3>
+        <h3 className="mb-3 text-base font-bold text-slate-900">Últimas Acciones Enviadas</h3>
         <div className="overflow-x-auto">
           <table className="min-w-full divide-y divide-slate-200 text-xs">
             <thead className="bg-slate-50 text-left uppercase text-slate-500">
               <tr>
                 <th className="px-3 py-2">Fecha</th>
-                <th className="px-3 py-2">Command ID</th>
-                <th className="px-3 py-2">Tipo</th>
-                <th className="px-3 py-2">Payload</th>
+                <th className="px-3 py-2">Acción</th>
                 <th className="px-3 py-2">Estado</th>
-                <th className="px-3 py-2">Respuesta</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {commands.map((c) => (
+              {commands.slice(0, 10).map((c) => (
                 <tr key={c.id}>
-                  <td className="whitespace-nowrap px-3 py-2 text-slate-500">
-                    {new Date(c.creada_en).toLocaleString("es-PA")}
+                  <td className="px-3 py-2 text-slate-500">{new Date(c.creada_en).toLocaleString("es-PA")}</td>
+                  <td className="px-3 py-2 font-semibold text-slate-700">
+                    {c.tipo_orden === "ACTUALIZAR_UMBRALES"
+                      ? "Actualización de rango óptimo"
+                      : c.tipo_orden === "CONTROL_ACTUADOR"
+                      ? "Control de bomba"
+                      : "Cambio de modo"}
                   </td>
-                  <td className="px-3 py-2 font-mono text-slate-600">{c.command_id.slice(0, 8)}...</td>
-                  <td className="px-3 py-2 font-semibold text-slate-800">{c.tipo_orden}</td>
-                  <td className="px-3 py-2 font-mono text-slate-600">{JSON.stringify(c.payload_json)}</td>
                   <td className="px-3 py-2">
                     <span
                       className={`rounded-full px-2 py-0.5 font-bold ${
@@ -338,22 +386,31 @@ export function ControlPage({ config, overview, onRefresh, onDemoFallback, liveT
                           ? "bg-emerald-100 text-emerald-700"
                           : c.estado === "ENVIADA"
                           ? "bg-sky-100 text-sky-700"
-                          : c.estado === "EXPIRADA"
-                          ? "bg-amber-100 text-amber-700"
                           : "bg-rose-100 text-rose-700"
                       }`}
                     >
-                      {c.estado}
+                      {c.estado === "APLICADA"
+                        ? "Confirmada"
+                        : c.estado === "ENVIADA"
+                        ? "Enviada"
+                        : c.estado}
                     </span>
                   </td>
-                  <td className="px-3 py-2 text-slate-600">{c.detalle_respuesta || "—"}</td>
                 </tr>
               ))}
+              {commands.length === 0 && (
+                <tr>
+                  <td colSpan={3} className="px-3 py-4 text-center text-slate-400">
+                    Sin acciones recientes.
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
       </div>
 
+      {/* Modal Confirmación */}
       {confirmAction && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
@@ -370,7 +427,7 @@ export function ControlPage({ config, overview, onRefresh, onDemoFallback, liveT
                 onClick={executeConfirmed}
                 className="rounded-xl bg-sky-600 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-700"
               >
-                Confirmar Envío
+                Confirmar
               </button>
             </div>
           </div>
